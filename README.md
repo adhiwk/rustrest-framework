@@ -1,6 +1,11 @@
-# backend-rust
+# rustrest
 
-REST API minimum dengan Actix Web + PostgreSQL (sqlx), clean architecture.
+Fondasi REST API untuk proyek tim: Actix Web 4, PostgreSQL, dan sqlx 0.9. Repo ini berisi
+framework `rustrest` dan `apps/api`, aplikasi contoh (domain posts) yang memakainya.
+
+Auth JWT, RBAC ala spatie/laravel-permission, upload file (local/S3), migration dua lapis,
+rate limit, dan security headers sudah terpasang. Aplikasi cukup menulis domain, route, dan
+migration-nya sendiri. Panduan memakai framework di proyek lain: `crates/rustrest/README.md`.
 
 ## Struktur
 
@@ -12,17 +17,33 @@ crates/rustrest/         framework (lihat crates/rustrest/README.md untuk tim)
 ├── src/server.rs        Server builder: serve|migrate, middleware, route bawaan
 ├── src/ctx.rs           state bersama (pool, auth, rbac, users, storage, files)
 ├── src/auth/ rbac/ users/ storage/   fitur bawaan (dto, repo, service, handler)
+├── src/welcome/         halaman perkenalan di GET / (HTML/CSS/JS ter-embed)
 ├── src/config.rs error.rs response.rs validation.rs pagination.rs db.rs http/
 └── tests/               test integrasi (DB terisolasi per test)
-apps/api/                aplikasi: domain posts + main ±15 baris
+apps/api/                aplikasi contoh: domain posts + main.rs 15 baris (binary backend-rust)
 ├── migrations/          posts (tabel _sqlx_migrations)
 └── src/posts/
 .sqlx/                   cache query sqlx (di-commit)
+scripts/sqlx-prepare.sh  perbarui cache .sqlx/
 deploy/                  systemd unit, Caddyfile, nginx.conf, contoh bucket policy S3
 docs/superpowers/        desain & rencana implementasi
 ```
 
 Alur per fitur: `handler` → `dto::into_valid()` → `service` → `repo` → PostgreSQL.
+
+Merakit aplikasi (`apps/api/src/main.rs`):
+
+```rust
+rustrest::Server::from_env()
+    .migrations(&MIGRATIONS)                                  // migration aplikasi
+    .state(|ctx| posts::PostService::new(ctx.pool.clone()))  // web::Data<PostService>
+    .routes(posts::routes)                                   // dipasang di /api/v1
+    .run()                                                   // serve | migrate
+    .await
+```
+
+Grup route bawaan (`Auth`, `Users`, `Rbac`, `Files`, `Welcome`) bisa dimatikan dengan
+`.without(rustrest::Builtin::..)`.
 
 ## Kontrak respons
 
@@ -37,11 +58,12 @@ Setiap respons membawa header `X-Request-Id`, yang sama dengan `request_id` di l
 
 | Method | Path | Akses |
 |---|---|---|
+| GET | `/` | publik; halaman perkenalan rustrest (`Builtin::Welcome`) |
 | GET | `/health` | publik (cek database, 503 jika down) |
 | POST | `/api/v1/auth/register` | publik, rate limit ketat |
 | POST | `/api/v1/auth/login` | publik, rate limit ketat |
 | GET | `/api/v1/auth/me` | login; termasuk `roles` dan `permissions` efektif |
-| GET | `/api/v1/posts?page=&per_page=&author_id=` | `posts.view` |
+| GET | `/api/v1/posts?page=&per_page=&author_id=` | `posts.view` (aplikasi contoh) |
 | GET | `/api/v1/posts/{id}` | `posts.view` |
 | POST | `/api/v1/posts` | `posts.create` |
 | PUT/DELETE | `/api/v1/posts/{id}` | pemilik, atau `posts.manage` |
@@ -60,7 +82,8 @@ Setiap respons membawa header `X-Request-Id`, yang sama dengan `request_id` di l
 | DELETE | `/api/v1/files/{id}` | pemilik atau `files.manage` |
 | GET | `/storage/public/{yyyy}/{mm}/{file}` | publik (driver local) |
 
-Header auth: `Authorization: Bearer <access_token>`. Registrasi publik otomatis mendapat role `user`.
+Semua route kecuali `posts` disediakan framework. Header auth: `Authorization: Bearer <access_token>`.
+Registrasi publik otomatis mendapat role `user`.
 
 ## RBAC (pola spatie/laravel-permission)
 
@@ -77,7 +100,8 @@ diimplementasikan.
 | `syncRoles`, `syncPermissions`, `getAllPermissions` | `PUT .../roles`, `PUT .../permissions`, `GET .../access` |
 | middleware `role:`, `permission:`, `role_or_permission:` | `guard::role(..)`, `guard::permission(..)`, `guard::role_or_permission(..)` |
 
-Seperti Spatie, `|` berarti OR. Contoh memproteksi route (di `src/handler/mod.rs`):
+Seperti Spatie, `|` berarti OR. Contoh memproteksi route di fungsi `routes` modul fitur
+(lihat `apps/api/src/posts/mod.rs`):
 
 ```rust
 .route("/reports", web::get().to(report::list)
@@ -118,6 +142,10 @@ cp .env.example .env.development      # isi DATABASE_URL & JWT_SECRET (openssl r
 cargo run -p backend-rust             # di development migration dijalankan otomatis saat start
 cargo test --workspace                # test DB memakai schema acak di DATABASE_URL (.env.development)
 ```
+
+Setelah server jalan, buka `http://127.0.0.1:8080/` untuk halaman perkenalan, atau
+`http://127.0.0.1:8080/health` untuk cek database. Untuk menyimpan file, driver default
+`local` menulis ke `./storage` (diabaikan git).
 
 Migration aplikasi: `sqlx migrate add -r <nama> --source apps/api/migrations` (sqlx-cli).
 `sqlx migrate revert --source apps/api/migrations` hanya menyentuh migration aplikasi;
@@ -183,10 +211,18 @@ Konfigurasi per environment: `APP_ENV=development|staging|production` memuat
   Jangan pakai `AssertSqlSafe`/`raw_sql` dengan input user; sort/filter dinamis harus lewat whitelist.
   Sebagai pertahanan lapis kedua, aplikasi terhubung sebagai `blkpk_app` (DML saja).
 - XSS: `title`/`name` menolak `<`, `>`, dan karakter kontrol; `body` disanitasi dengan `ammonia`.
-  Respons JSON memakai `nosniff` dan `CSP default-src 'none'`.
+  Respons JSON memakai `nosniff` dan `CSP default-src 'none'`. Halaman perkenalan di `/`
+  memakai CSP sendiri (aset `'self'` + Google Fonts, tanpa `unsafe-inline`).
+- Rate limit per IP: global untuk semua route, lebih ketat untuk register/login dan upload.
+  `/storage/public/*` dikecualikan dari limit global agar halaman dengan banyak gambar tidak kena 429.
 - Field JSON yang tidak dikenal ditolak (`deny_unknown_fields`), body dibatasi 64 KB.
 - Upload: tipe dari magic bytes (SVG/HTML ditolak), ukuran dicek saat streaming, key
   dibuat server, unduhan selalu `attachment` + `nosniff`. File publik hanya di prefix `public/`.
+  Upload yang macet dibatalkan setelah `UPLOAD_IDLE_TIMEOUT_SECS` (default 30 detik).
 - Password di-hash dengan Argon2id. Login memakai hash dummy agar email yang tidak terdaftar
   tidak bisa dibedakan lewat waktu respons.
 - CORS memakai origin eksplisit; nilai `*` ditolak saat startup.
+
+## Lisensi
+
+MIT, lihat `LICENSE`.
