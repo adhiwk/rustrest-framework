@@ -1,0 +1,3 @@
+[toolchain]
+channel = "1.94.0"   # atau "stable" agar selalu ikut versi terbaru
+profile = "minimal"
