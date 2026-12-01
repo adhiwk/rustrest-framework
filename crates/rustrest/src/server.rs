@@ -39,7 +39,7 @@ use crate::{
     },
     rbac,
     storage::{self, Storage},
-    users,
+    users, welcome,
 };
 
 static NO_MIGRATIONS: Migrator = Migrator::DEFAULT;
@@ -55,6 +55,8 @@ pub enum Builtin {
     Users,
     /// `/api/v1/files`, `/storage/public/*`
     Files,
+    /// Halaman sambutan rustrest di `GET /`
+    Welcome,
 }
 
 type StateFactory = Box<dyn FnOnce(&Ctx) -> Registrar>;
@@ -263,6 +265,11 @@ impl Mounted {
             web::scope("")
                 .wrap(Governor::new(&self.global_limiter))
                 .route("/health", web::get().to(health::health))
+                .configure(|c| {
+                    if self.enabled(Builtin::Welcome) {
+                        welcome::routes(c);
+                    }
+                })
                 .service(api)
                 .default_service(web::to(not_found)),
         );

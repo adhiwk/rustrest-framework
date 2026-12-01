@@ -14,6 +14,7 @@ pub mod server;
 pub mod storage;
 pub mod users;
 pub mod validation;
+pub mod welcome;
 
 pub use ctx::Ctx;
 pub use server::{Builtin, Mounted, Server};

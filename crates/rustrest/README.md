@@ -48,8 +48,10 @@ Binary yang dihasilkan menerima `serve` (default) dan `migrate`.
 | `Users` | `/api/v1/users`, `/users/{id}/access`, `/users/{id}/roles`, `/users/{id}/permissions` |
 | `Rbac` | `/api/v1/roles`, `/api/v1/permissions` |
 | `Files` | `/api/v1/files` + `/storage/public/...` (driver local) |
+| `Welcome` | `GET /` halaman perkenalan rustrest (aset di `/_rustrest/*`) |
 
-Matikan grup yang tidak dipakai: `.without(rustrest::Builtin::Files)`.
+Matikan grup yang tidak dipakai: `.without(rustrest::Builtin::Files)`. Untuk API publik
+yang tidak perlu menampilkan halaman perkenalan: `.without(rustrest::Builtin::Welcome)`.
 
 ## Menulis route sendiri
 

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rustrest</title>
+<meta name="description" content="Fondasi REST API Actix Web + PostgreSQL untuk proyek tim.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700;800&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/_rustrest/welcome.css">
+<script src="/_rustrest/welcome.js" defer></script>
+</head>
+<body>
+<header class="band hero"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1>rustrest</h1>
+      <p class="lede">Fondasi REST API untuk proyek tim: Actix Web, PostgreSQL, dan sqlx. Auth, RBAC, upload file, migration, dan keamanan sudah terpasang, jadi kamu cukup menulis domainnya.</p>
+    </div>
+    <div class="stats">
+      <div><b>15</b><span>baris <code>main.rs</code> di aplikasi contoh</span></div>
+      <div><b>2</b><span>driver storage: local dan S3</span></div>
+      <div><b>5</b><span>grup route bawaan</span></div>
+    </div>
+  </div>
+  <div class="fig" id="pipe" role="img" aria-label="Jalur satu request: dari klien melewati lapisan framework sampai handler, service dan repository yang ditulis tim, lalu ke PostgreSQL dan storage."></div>
+  <div class="legend"><span><i class="dot-f"></i>Disediakan rustrest</span><span><i class="dot-a"></i>Kamu yang menulis</span><span><i class="dot-i"></i>Infrastruktur</span></div>
+</div></header>
+
+<section class="band"><div class="wrap grid2">
+  <div>
+    <h2>Proyek baru jalan dalam tiga langkah</h2>
+    <ol class="steps">
+      <li><h3>Tambahkan dependensi</h3>Ambil langsung dari repo git. Setelah ada rilis bertag, kunci ke tag itu (<code>tag = "v0.1.0"</code>) agar build tim seragam.</li>
+      <li><h3>Rakit di <code>main.rs</code></h3>Daftarkan migration, state, dan route aplikasimu. Middleware, auth, RBAC, dan file disiapkan builder.</li>
+      <li><h3>Isi env, migrate, jalankan</h3><code>DATABASE_URL</code> dan <code>JWT_SECRET</code> wajib. Lalu <code>app migrate</code> dan <code>app</code> (atau <code>app serve</code>).</li>
+    </ol>
+  </div>
+  <div class="codes">
+<pre><span class="c"># Cargo.toml</span>
+<span class="k">[dependencies]</span>
+rustrest = { git = <span class="s">"https://github.com/adhiwk/rustrest-framework.git"</span>, branch = <span class="s">"main"</span> }
+actix-web = <span class="s">"4"</span>
+sqlx = { version = <span class="s">"0.9"</span>, default-features = false, features = [<span class="s">"runtime-tokio"</span>, <span class="s">"tls-rustls"</span>, <span class="s">"postgres"</span>, <span class="s">"uuid"</span>, <span class="s">"chrono"</span>, <span class="s">"migrate"</span>, <span class="s">"macros"</span>] }</pre>
+<pre><span class="c">// src/main.rs</span>
+<span class="k">static</span> MIGRATIONS: Migrator = sqlx::migrate!(<span class="s">"./migrations"</span>);
+
+<span class="k">#[actix_web::main]</span>
+<span class="k">async fn</span> main() -> std::io::Result&lt;()&gt; {
+    rustrest::Server::from_env()
+        .migrations(&amp;MIGRATIONS)
+        .state(|ctx| posts::PostService::new(ctx.pool.clone()))
+        .routes(posts::routes)            <span class="c">// dipasang di /api/v1</span>
+        .run()                            <span class="c">// serve | migrate</span>
+        .await
+}</pre>
+  </div>
+</div></section>
+
+<section class="band flush"><div class="wrap">
+  <h2>Yang sudah kamu dapat tanpa menulis apa pun</h2>
+  <div class="feat">
+    <div><h3>Auth</h3><ul><li>Register, login, <code>/auth/me</code></li><li>JWT HS256, password Argon2id</li><li>Login anti user-enumeration</li><li>Akun super-admin dari env</li></ul></div>
+    <div><h3>RBAC ala Spatie</h3><ul><li>Role, permission, sync per user</li><li>Guard <code>permission("a|b")</code>, <code>role(..)</code></li><li>Perubahan role berlaku tanpa login ulang</li><li>Aturan anti eskalasi super-admin</li></ul></div>
+    <div><h3>Upload file</h3><ul><li>Local atau S3, satu API</li><li>Tipe dicek dari isi file</li><li>File privat dan publik</li><li>Presigned URL untuk unduhan S3</li></ul></div>
+    <div><h3>Data</h3><ul><li>Query dicek saat compile (<code>query!</code>)</li><li>Paginasi + meta seragam</li><li>Migration framework terpisah dari aplikasi</li></ul></div>
+    <div><h3>Keamanan HTTP</h3><ul><li>Rate limit global, login, upload</li><li>CORS eksplisit, CSP, nosniff</li><li>Validasi + sanitasi DTO, body 64 KB</li></ul></div>
+    <div><h3>Operasional</h3><ul><li><code>serve</code> | <code>migrate</code> dengan role DB terpisah</li><li>Menolak start bila migration tertinggal</li><li>Log JSON, header <code>X-Request-Id</code>, <code>/health</code></li></ul></div>
+  </div>
+</div></section>
+
+<section class="band flush"><div class="wrap grid2">
+  <div>
+    <h2>Menulis fitur sendiri</h2>
+    <p>Satu fitur = satu modul: <code>dto</code>, <code>repo</code>, <code>service</code>, <code>handler</code>, dan fungsi <code>routes</code>. Contoh lengkapnya ada di <code>apps/api/src/posts</code>.</p>
+    <p><code>AuthUser</code> memberi 401 bila token tidak valid. Guard route memberi 403 bila tidak berhak. Aturan kepemilikan ("pemilik atau <code>invoices.manage</code>") ditulis di service dengan <code>actor.can(..)</code>, yang selalu meloloskan <code>super-admin</code>.</p>
+    <p>Kembalikan <code>AppError::NotFound</code>, <code>Forbidden</code>, <code>Conflict</code>, dan seterusnya. Format JSON error dan pencatatan log diurus framework, detail internal tidak bocor ke klien.</p>
+  </div>
+<pre><span class="k">use</span> rustrest::{prelude::*, rbac::guard};
+
+<span class="k">pub fn</span> routes(cfg: &amp;<span class="k">mut</span> web::ServiceConfig) {
+    cfg.service(web::scope(<span class="s">"/invoices"</span>)
+        .route(<span class="s">""</span>, web::get().to(list)
+            .wrap(from_fn(guard::permission(<span class="s">"invoices.view"</span>))))
+        .route(<span class="s">"/{id}"</span>, web::delete().to(delete)));
+}
+
+<span class="k">async fn</span> delete(
+    actor: AuthUser,
+    svc: web::Data&lt;InvoiceService&gt;,
+    id: web::Path&lt;Uuid&gt;,
+) -> AppResult&lt;HttpResponse&gt; {
+    svc.delete(&amp;actor, id.into_inner()).<span class="k">await</span>?;  <span class="c">// pemilik atau invoices.manage</span>
+    Ok(HttpResponse::NoContent().finish())
+}</pre>
+</div></section>
+
+<section class="band dark"><div class="wrap grid2">
+  <div>
+    <h2>Upload file yang aman secara default</h2>
+    <p>Route bawaan <code>POST /api/v1/files</code> sudah siap dipakai frontend. Kalau butuh aturan lain, misalnya avatar maksimal 2 MB dan publik, buat <code>UploadPolicy</code> di route sendiri.</p>
+<pre><span class="k">let</span> policy = UploadPolicy::images()
+    .max_bytes(<span class="s">2 * 1024 * 1024</span>)
+    .public();
+<span class="k">let</span> file = ctx.files
+    .store_multipart(payload, &amp;policy, &amp;actor).<span class="k">await</span>?;</pre>
+  </div>
+  <ul class="guar">
+    <li><b>Tipe dari isi file</b>jpeg, png, webp, gif, pdf. HTML yang menyamar jadi PNG ditolak 415, SVG tidak pernah diterima.</li>
+    <li><b>Batas ukuran saat streaming</b>Lewat batas langsung 413 dan upload dibatalkan, tanpa sisa objek.</li>
+    <li><b>Nama file dibuat server</b><code>public|private/YYYY/MM/uuid.ext</code>. Nama asli hanya untuk unduhan.</li>
+    <li><b>Privat atau publik</b>Publik butuh <code>files.publish</code> dan tidak bisa diubah setelah upload.</li>
+    <li><b>Unduhan selalu attachment</b>Local di-stream dengan <code>nosniff</code>, S3 lewat presigned URL 5 menit.</li>
+    <li><b>Upload macet diputus</b>Client yang diam 30 detik dibatalkan, koneksi tidak tertahan.</li>
+  </ul>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
+  <div>
+    <h2>Route bawaan</h2>
+    <p>Semua grup bisa dimatikan, misalnya <code>.without(Builtin::Files)</code>. Scope aplikasi dengan nama yang sama (<code>/users</code>, <code>/files</code>) akan tertutup oleh route bawaan, jadi matikan grupnya dulu kalau ingin menggantinya.</p>
+    <h3 class="mt">Dua lapis migration</h3>
+    <div class="mig">
+      <div><b>Framework</b><br>users, RBAC, files<br><code>_rustrest_migrations</code></div>
+      <div><b>Aplikasi</b><br>tabelmu + seed permission<br><code>_sqlx_migrations</code></div>
+    </div>
+    <p class="note">Framework selalu jalan duluan, jadi tabel aplikasi boleh punya foreign key ke <code>users</code>.</p>
+  </div>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Grup</th><th>Path</th><th>Akses</th></tr></thead>
+    <tbody>
+      <tr><td data-l="Grup">—</td><td data-l="Path"><code>GET /health</code></td><td data-l="Akses">publik</td></tr>
+      <tr><td data-l="Grup">Welcome</td><td data-l="Path"><code>GET /</code> (halaman ini)</td><td data-l="Akses">publik</td></tr>
+      <tr><td data-l="Grup">Auth</td><td data-l="Path"><code>/auth/register</code>, <code>/login</code>, <code>/me</code></td><td data-l="Akses">publik, rate limit ketat</td></tr>
+      <tr><td data-l="Grup">Users</td><td data-l="Path"><code>/users</code>, <code>/users/{id}/roles|permissions|access</code></td><td data-l="Akses"><code>users.view</code>, <code>roles.manage</code></td></tr>
+      <tr><td data-l="Grup">Rbac</td><td data-l="Path"><code>/roles</code>, <code>/permissions</code></td><td data-l="Akses"><code>roles.manage</code></td></tr>
+      <tr><td data-l="Grup">Files</td><td data-l="Path"><code>/files</code>, <code>/files/{id}</code>, <code>/files/{id}/download</code></td><td data-l="Akses">pemilik atau <code>files.manage</code></td></tr>
+      <tr><td data-l="Grup">Files</td><td data-l="Path"><code>/storage/public/…</code></td><td data-l="Akses">publik (driver local)</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section class="band flush"><div class="wrap grid2">
+  <div>
+    <h2>Sebelum deploy</h2>
+    <ul class="check">
+      <li>Jalankan <code>deploy/db-roles.sql</code>: role owner untuk migrate, role app hanya DML.</li>
+      <li>Setiap rilis: <code>migrate</code> dulu, baru restart service. Staging/production menolak start bila tertinggal.</li>
+      <li>Batas body proxy untuk <code>/api/v1/files</code> ≥ <code>UPLOAD_MAX_BYTES</code> (contoh: 11 MB).</li>
+      <li>S3: bucket policy hanya untuk <code>public/*</code>, CORS bucket untuk origin frontend.</li>
+      <li>Uji sekali di bucket staging: upload privat, unduh, upload publik, hapus.</li>
+      <li>Ganti password super-admin setelah login pertama, lalu hapus <code>SUPERADMIN_*</code> dari env.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>Environment utama</h2>
+    <div class="scroll"><table class="stack">
+      <thead><tr><th>Variabel</th><th>Default</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Variabel"><code>DATABASE_URL</code></td><td data-l="Default">wajib</td></tr>
+        <tr><td data-l="Variabel"><code>JWT_SECRET</code></td><td data-l="Default">wajib, ≥ 32 karakter</td></tr>
+        <tr><td data-l="Variabel"><code>CORS_ALLOWED_ORIGINS</code></td><td data-l="Default">kosong, <code>*</code> ditolak</td></tr>
+        <tr><td data-l="Variabel"><code>STORAGE_DRIVER</code></td><td data-l="Default"><code>local</code></td></tr>
+        <tr><td data-l="Variabel"><code>UPLOAD_MAX_BYTES</code></td><td data-l="Default">10 MB</td></tr>
+      </tbody>
+    </table></div>
+    <details><summary>Semua variabel</summary>
+      <div class="scroll"><table class="stack mt10">
+        <thead><tr><th>Variabel</th><th>Default</th></tr></thead>
+        <tbody id="envs"></tbody>
+      </table></div>
+    </details>
+  </div>
+</div></section>
+
+<footer class="band"><div class="wrap">
+  Dokumentasi lengkap: <code>crates/rustrest/README.md</code> di <a href="https://github.com/adhiwk/rustrest-framework">github.com/adhiwk/rustrest-framework</a>. Masih versi 0.x, jadi API bisa berubah; perubahan yang memutus kompatibilitas dicatat di pesan tag rilis.
+</div></footer>
+</body>
+</html>
