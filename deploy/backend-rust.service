@@ -1,0 +1,42 @@
+# /etc/systemd/system/backend-rust.service
+# Pasang: sudo cp deploy/backend-rust.service /etc/systemd/system/ && sudo systemctl enable --now backend-rust
+[Unit]
+Description=blkpk backend (Actix Web)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=blkpk
+Group=blkpk
+WorkingDirectory=/opt/blkpk/backend-rust
+Environment=APP_ENV=production
+# File berisi secret (chmod 600, owner root/blkpk), tidak ada di repo.
+# Hanya DATABASE_URL user blkpk_app (DML); TIDAK berisi kredensial owner/migrasi.
+EnvironmentFile=/etc/blkpk/backend.env
+ExecStart=/opt/blkpk/backend-rust/backend-rust
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=35
+
+# Storage local (STORAGE_LOCAL_ROOT=/var/lib/blkpk/storage): systemd membuat direktori
+# ini milik User= dan satu-satunya path yang bisa ditulis (ProtectSystem=strict).
+StateDirectory=blkpk/storage
+StateDirectoryMode=0750
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

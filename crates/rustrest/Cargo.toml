@@ -1,0 +1,33 @@
+[package]
+name = "rustrest"
+version.workspace = true
+edition.workspace = true
+description = "Fondasi REST API (Actix + PostgreSQL) untuk proyek internal"
+
+[dependencies]
+actix-cors.workspace = true
+actix-governor.workspace = true
+actix-multipart.workspace = true
+actix-web.workspace = true
+argon2.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+dotenvy.workspace = true
+futures-util.workspace = true
+infer.workspace = true
+jsonwebtoken.workspace = true
+object_store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+tracing-actix-web.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+validator.workspace = true
+
+[dev-dependencies]
+actix-http.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

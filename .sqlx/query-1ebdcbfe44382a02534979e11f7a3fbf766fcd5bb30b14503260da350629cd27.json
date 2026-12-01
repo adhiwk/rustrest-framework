@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO role_has_permissions (role_id, permission_id) SELECT $1, unnest($2::bigint[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1ebdcbfe44382a02534979e11f7a3fbf766fcd5bb30b14503260da350629cd27"
+}

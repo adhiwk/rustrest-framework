@@ -1,0 +1,196 @@
+# rustrest
+
+Fondasi REST API internal: Actix Web 4 + PostgreSQL + sqlx 0.9. Satu dependensi
+memberi config per environment, format respons/error seragam, request-id, security
+headers, CORS, rate limit, auth JWT + Argon2, RBAC ala spatie/laravel-permission,
+paginasi, perintah `migrate`, seeding super-admin, dan upload file (local/S3).
+
+Aplikasi cukup menulis domain, route, dan migration-nya sendiri. Contoh lengkap:
+`apps/api` di repo ini (domain posts).
+
+## Memakai di proyek baru
+
+```toml
+# Cargo.toml
+[dependencies]
+rustrest = { git = "ssh://git@<host>/<org>/backend-rust.git", tag = "v0.1.0" }
+actix-web = "4"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate", "macros"] }
+```
+
+```rust
+// src/main.rs
+mod posts;
+
+use sqlx::migrate::Migrator;
+
+static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
+
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    rustrest::Server::from_env()
+        .migrations(&MIGRATIONS)                                   // migration aplikasi
+        .state(|ctx| posts::PostService::new(ctx.pool.clone()))   // → web::Data<PostService>
+        .routes(posts::routes)                                    // dipasang di /api/v1
+        .run()                                                    // `serve` | `migrate`
+        .await
+}
+```
+
+Binary yang dihasilkan menerima `serve` (default) dan `migrate`.
+
+### Route bawaan
+
+| Grup (`Builtin`) | Path |
+|---|---|
+| — | `GET /health` |
+| `Auth` | `/api/v1/auth/register`, `/auth/login`, `/auth/me` |
+| `Users` | `/api/v1/users`, `/users/{id}/access`, `/users/{id}/roles`, `/users/{id}/permissions` |
+| `Rbac` | `/api/v1/roles`, `/api/v1/permissions` |
+| `Files` | `/api/v1/files` + `/storage/public/...` (driver local) |
+
+Matikan grup yang tidak dipakai: `.without(rustrest::Builtin::Files)`.
+
+## Menulis route sendiri
+
+```rust
+use actix_web::{HttpResponse, middleware::from_fn, web};
+use rustrest::{prelude::*, rbac::guard};
+
+pub fn routes(cfg: &mut web::ServiceConfig) {
+    cfg.service(
+        web::scope("/invoices")
+            .route("", web::get().to(list).wrap(from_fn(guard::permission("invoices.view"))))
+            .route("/{id}", web::delete().to(delete)),
+    );
+}
+
+async fn delete(actor: AuthUser, svc: web::Data<InvoiceService>, id: web::Path<Uuid>) -> AppResult<HttpResponse> {
+    // Aturan kepemilikan di service: pemilik ATAU actor.can("invoices.manage").
+    svc.delete(&actor, id.into_inner()).await?;
+    Ok(HttpResponse::NoContent().finish())
+}
+```
+
+- `AuthUser` (extractor): 401 bila token tidak valid. Berisi `id`, `roles`, `permissions`.
+  `can(p)`/`can_any(ps)` meloloskan `super-admin`, sedangkan `has_role`/`has_permission_to` tidak.
+- Guard route: `guard::permission("a|b")`, `guard::role("admin")`, `guard::role_or_permission(..)`.
+  Belum login → 401, tidak berhak → 403.
+- DTO: derive `validator::Validate`, implement `ValidatedRequest` (opsional `normalize`),
+  lalu `body.into_inner().into_valid()?` → 422 dengan pesan per field.
+- Respons: `response::ok`, `response::success(StatusCode::CREATED, ..)`, `response::paginated`.
+- Error: kembalikan `AppError::{NotFound, Forbidden, Conflict, ...}`. Detail internal hanya masuk log.
+- Paginasi: `web::Query<PageQuery>` + `rustrest::pagination::paginate(rows, total)`.
+
+## Migration
+
+Migration framework (users, RBAC, files) dicatat di tabel `_rustrest_migrations`;
+migration aplikasi di `_sqlx_migrations`. `migrate` selalu menjalankan framework dulu,
+jadi tabel aplikasi boleh punya foreign key ke `users`.
+
+Permission milik aplikasi di-seed di migration aplikasi sendiri, contoh:
+
+```sql
+INSERT INTO permissions (name) VALUES ('invoices.view'), ('invoices.manage');
+INSERT INTO role_has_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r JOIN permissions p ON r.name = 'admin' AND p.name LIKE 'invoices.%';
+```
+
+Query memakai makro `sqlx::query!`/`query_as!` (dicek saat compile). Setelah
+mengubah query/migration, perbarui cache `.sqlx/` (lihat `scripts/sqlx-prepare.sh`).
+Setelah database dikosongkan, jalankan `migrate` pertama dengan `SQLX_OFFLINE=true`
+karena makro tidak bisa mengecek ke database yang belum punya tabel.
+
+## Upload file
+
+Storage dipilih lewat env (`STORAGE_DRIVER=local|s3`, lihat tabel di bawah).
+Route bawaan `POST /api/v1/files` (multipart):
+
+```bash
+curl -H "Authorization: Bearer $T" -F visibility=public -F file=@foto.png https://api.example.com/api/v1/files
+```
+
+- Field opsional `visibility` (`private` default, `public` butuh `files.publish`) harus
+  dikirim **sebelum** field `file`. Hanya satu `file`, tanpa field lain.
+- `GET /files/{id}` metadata (`url` terisi untuk file publik), `GET /files/{id}/download`
+  (local: stream attachment; S3: 302 ke presigned URL), `DELETE /files/{id}`.
+  Akses: pemilik atau `files.manage`.
+
+Upload di route sendiri dengan aturan berbeda:
+
+```rust
+use rustrest::storage::UploadPolicy;
+
+async fn avatar(ctx: web::Data<Ctx>, actor: AuthUser, payload: actix_multipart::Multipart) -> AppResult<HttpResponse> {
+    let policy = UploadPolicy::images().max_bytes(2 * 1024 * 1024).public();
+    let file = ctx.files.store_multipart(payload, &policy, &actor).await?;
+    Ok(response::ok("OK", ctx.files.to_response(file)))
+}
+```
+
+Jaminan yang selalu berlaku:
+
+- Tipe ditentukan dari isi file (magic bytes), bukan header/ekstensi client. Hanya
+  jpeg, png, webp, gif, pdf yang dikenali; SVG/HTML selalu ditolak (415).
+- Batas ukuran dicek selama streaming (413), `min(policy, UPLOAD_MAX_BYTES)`; upload
+  yang gagal di tengah dibatalkan tanpa menyisakan objek.
+- Upload yang macet (client tidak mengirim data selama `UPLOAD_IDLE_TIMEOUT_SECS`)
+  dibatalkan.
+- `/storage/public/*` tidak terkena rate limit global (halaman dengan banyak gambar);
+  semua route lain tetap dibatasi.
+- Key dibuat server: `public|private/YYYY/MM/<uuid>.<ext>`. Nama asli hanya untuk
+  `Content-Disposition`. Visibility tidak bisa diubah setelah upload.
+
+### Menyiapkan S3
+
+1. Bucket privat (Block Public Access aktif), kecuali bila memakai file publik:
+   izinkan bucket policy lalu pasang `deploy/s3-public-read-policy.json`
+   (ganti `NAMA-BUCKET`). Hanya prefix `public/*` yang terbaca publik.
+2. IAM user/role aplikasi: `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`,
+   `s3:ListBucket`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` pada bucket itu.
+3. Env: `STORAGE_DRIVER=s3`, `S3_BUCKET`, `S3_REGION`, `AWS_ACCESS_KEY_ID`,
+   `AWS_SECRET_ACCESS_KEY`, `STORAGE_PUBLIC_BASE_URL=https://<bucket>.s3.<region>.amazonaws.com`
+   (atau URL CloudFront).
+4. CORS bucket bila frontend (SPA) mengunduh lewat `fetch`: `GET /files/{id}/download`
+   membalas 302 ke presigned URL di domain bucket, jadi bucket harus mengizinkan origin
+   frontend. Contoh (S3 console → Permissions → CORS):
+   ```json
+   [{ "AllowedOrigins": ["https://app.example.com"], "AllowedMethods": ["GET"],
+      "AllowedHeaders": [], "ExposeHeaders": ["Content-Disposition"], "MaxAgeSeconds": 3600 }]
+   ```
+   Browser membuang header `Authorization` saat redirect lintas origin, jadi presigned
+   URL tetap valid. Untuk driver local, nama file dibaca dari `Content-Disposition`
+   (sudah diekspos lewat CORS aplikasi).
+5. Uji sekali di bucket staging sebelum production: upload privat lalu unduh (harus
+   redirect 302 dan file terunduh sebagai attachment), upload publik lalu buka `url`
+   tanpa token, hapus lalu pastikan objek hilang dari bucket.
+
+## Environment
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `APP_ENV` | `development` | memuat `.env.<env>` |
+| `DATABASE_URL` | wajib | user DML aplikasi |
+| `MIGRATION_DATABASE_URL` | `DATABASE_URL` | user owner schema untuk `migrate` |
+| `RUN_MIGRATIONS` | `true` di development | bila `false`, menolak start selama ada migration pending |
+| `JWT_SECRET` | wajib, ≥ 32 karakter | |
+| `JWT_TTL_MINUTES` | `60` | |
+| `CORS_ALLOWED_ORIGINS` | kosong | daftar eksplisit, `*` ditolak |
+| `RATE_LIMIT_PER_SECOND` / `_BURST` | `10` / `30` | global per IP |
+| `AUTH_RATE_LIMIT_PER_MINUTE` / `_BURST` | `10` / `5` | register/login |
+| `UPLOAD_RATE_LIMIT_PER_MINUTE` / `_BURST` | `30` / `10` | `POST /files` |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | IP yang boleh mengirim `X-Real-IP` |
+| `SUPERADMIN_EMAIL` / `_PASSWORD` / `_NAME` | kosong | akun super-admin dibuat saat start bila belum ada |
+| `STORAGE_DRIVER` | `local` | `local` \| `s3` |
+| `STORAGE_LOCAL_ROOT` | `./storage` | di luar direktori yang disajikan web server |
+| `STORAGE_PUBLIC_BASE_URL` | `/storage` (local), wajib (s3) | set absolut bila frontend beda origin |
+| `S3_BUCKET` / `S3_REGION` / `S3_ENDPOINT` | — / `us-east-1` / — | endpoint hanya untuk MinIO/R2 (path-style) |
+| `UPLOAD_MAX_BYTES` | `10485760` | samakan dengan batas body proxy untuk `/api/v1/files` |
+| `UPLOAD_ALLOWED` | `images,documents` | tipe untuk route bawaan |
+| `DOWNLOAD_URL_TTL_SECS` | `300` | presigned URL S3 |
+| `UPLOAD_IDLE_TIMEOUT_SECS` | `30` | upload dibatalkan bila client diam selama ini |
+
+## Versi
+
+Masih 0.x: API bisa berubah. Tandai rilis dengan tag `vX.Y.Z` dan catat perubahan
+yang memutus kompatibilitas di pesan tag.

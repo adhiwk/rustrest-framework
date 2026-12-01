@@ -1,0 +1,25 @@
+# /etc/systemd/system/backend-rust-migrate.service
+# Menjalankan migration dengan user owner schema (DDL), terpisah dari service aplikasi,
+# sehingga proses aplikasi tidak pernah memegang kredensial DDL.
+#
+# Saat deploy versi baru:
+#   sudo systemctl start backend-rust-migrate && sudo systemctl restart backend-rust
+[Unit]
+Description=blkpk backend database migrations
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=blkpk
+Group=blkpk
+WorkingDirectory=/opt/blkpk/backend-rust
+Environment=APP_ENV=production
+# Berisi MIGRATION_DATABASE_URL (blkpk_owner). chmod 600; jangan dipakai service lain.
+EnvironmentFile=/etc/blkpk/migrate.env
+ExecStart=/opt/blkpk/backend-rust/backend-rust migrate
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

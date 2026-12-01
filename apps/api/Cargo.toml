@@ -1,0 +1,14 @@
+[package]
+name = "backend-rust"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustrest.workspace = true
+actix-web.workspace = true
+ammonia.workspace = true
+chrono.workspace = true
+serde.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+validator.workspace = true
