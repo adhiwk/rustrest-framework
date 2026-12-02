@@ -35,7 +35,7 @@ impl RbacRepository {
     pub async fn user_access(&self, user_id: Uuid) -> sqlx::Result<Option<UserAccess>> {
         sqlx::query_as!(
             UserAccess,
-            r#"SELECT
+            r#"SELECT u.token_version, u.disabled_at IS NOT NULL AS "disabled!",
                 ARRAY(SELECT r.name FROM user_has_roles ur JOIN roles r ON r.id = ur.role_id
                       WHERE ur.user_id = u.id ORDER BY r.name) AS "roles!",
                 ARRAY(SELECT p.name FROM user_has_permissions up JOIN permissions p ON p.id = up.permission_id
@@ -70,6 +70,12 @@ impl RbacRepository {
         )
         .fetch_one(&self.pool)
         .await
+    }
+
+    pub async fn permission_name(&self, id: i64) -> sqlx::Result<Option<String>> {
+        sqlx::query_scalar!("SELECT name FROM permissions WHERE id = $1", id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     pub async fn delete_permission(&self, id: i64) -> sqlx::Result<bool> {

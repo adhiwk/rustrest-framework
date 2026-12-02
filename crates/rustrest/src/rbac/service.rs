@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
 use super::{
-    domain::{DEFAULT_ROLE, Permission, Role, SUPER_ADMIN_ROLE, UserAccess},
+    domain::{DEFAULT_ROLE, FRAMEWORK_PERMISSIONS, Permission, Role, SUPER_ADMIN_ROLE, UserAccess},
     dto::{CreateRoleRequest, SyncPermissionsRequest, SyncRolesRequest},
     repo::{RbacRepository, SyncError},
 };
@@ -47,10 +47,17 @@ impl RbacService {
     }
 
     pub async fn delete_permission(&self, id: i64) -> AppResult<()> {
+        let not_found = || AppError::NotFound("Permission tidak ditemukan".into());
+        let name = self.repo.permission_name(id).await?.ok_or_else(not_found)?;
+        if FRAMEWORK_PERMISSIONS.contains(&name.as_str()) {
+            return Err(AppError::Forbidden(format!(
+                "Permission '{name}' dipakai framework dan tidak boleh dihapus"
+            )));
+        }
         if self.repo.delete_permission(id).await? {
             Ok(())
         } else {
-            Err(AppError::NotFound("Permission tidak ditemukan".into()))
+            Err(not_found())
         }
     }
 

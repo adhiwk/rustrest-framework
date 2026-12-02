@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, email, name, password_hash, created_at, updated_at FROM users\n                 ORDER BY created_at DESC LIMIT $1 OFFSET $2",
+  "query": "UPDATE users SET password_hash = $2, token_version = token_version + 1, updated_at = now()\n             WHERE id = $1\n             RETURNING id, email, name, password_hash, token_version, disabled_at, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,28 @@
       },
       {
         "ordinal": 4,
+        "name": "token_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "token_version"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "disabled_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "disabled_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +81,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 7,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -72,8 +94,8 @@
     ],
     "parameters": {
       "Left": [
-        "Int8",
-        "Int8"
+        "Uuid",
+        "Text"
       ]
     },
     "nullable": [
@@ -82,8 +104,10 @@
       false,
       false,
       false,
+      true,
+      false,
       false
     ]
   },
-  "hash": "fe2451aaf875ad63b8c04d57f0f6eb90f14df11d258b69ab2557138ba7b73cba"
+  "hash": "0c37b9fd954230490a47cfe11f41340f0e90c5162e45466e920110e53cbf4903"
 }

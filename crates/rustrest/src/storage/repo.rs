@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::Visibility;
+use crate::pagination::paginate;
 
 #[derive(Debug, Clone)]
 pub struct FileRecord {
@@ -101,6 +102,34 @@ impl FileRepository {
         .fetch_optional(&self.pool)
         .await
         .map(|r| r.map(Into::into))
+    }
+
+    /// `owner_id = None` → semua file. Terbaru dulu.
+    pub async fn list(
+        &self,
+        owner_id: Option<Uuid>,
+        limit: i64,
+        offset: i64,
+    ) -> sqlx::Result<(Vec<FileRecord>, i64)> {
+        let (rows, total) = paginate(
+            sqlx::query_as!(
+                Row,
+                "SELECT id, owner_id, driver, key, visibility, original_name, mime, size_bytes, created_at
+                 FROM files WHERE ($1::uuid IS NULL OR owner_id = $1)
+                 ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+                owner_id,
+                limit,
+                offset
+            )
+            .fetch_all(&self.pool),
+            sqlx::query_scalar!(
+                r#"SELECT COUNT(*) AS "count!" FROM files WHERE ($1::uuid IS NULL OR owner_id = $1)"#,
+                owner_id
+            )
+            .fetch_one(&self.pool),
+        )
+        .await?;
+        Ok((rows.into_iter().map(Into::into).collect(), total))
     }
 
     /// Hapus baris; mengembalikan key objek bila baris ada.

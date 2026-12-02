@@ -44,8 +44,8 @@ Binary yang dihasilkan menerima `serve` (default) dan `migrate`.
 | Grup (`Builtin`) | Path |
 |---|---|
 | — | `GET /health` |
-| `Auth` | `/api/v1/auth/register`, `/auth/login`, `/auth/me` |
-| `Users` | `/api/v1/users`, `/users/{id}/access`, `/users/{id}/roles`, `/users/{id}/permissions` |
+| `Auth` | `/api/v1/auth/register`, `/auth/login`, `/auth/me`, `/auth/password`, `/auth/logout` |
+| `Users` | `/api/v1/users` (list, create), `/users/{id}/access`, `/users/{id}/roles`, `/users/{id}/permissions`, `/users/{id}/password`, `/users/{id}/status` |
 | `Rbac` | `/api/v1/roles`, `/api/v1/permissions` |
 | `Files` | `/api/v1/files` + `/storage/public/...` (driver local) |
 | `Welcome` | `GET /` halaman perkenalan rustrest (aset di `/_rustrest/*`) |
@@ -80,9 +80,23 @@ async fn delete(actor: AuthUser, svc: web::Data<InvoiceService>, id: web::Path<U
   Belum login → 401, tidak berhak → 403.
 - DTO: derive `validator::Validate`, implement `ValidatedRequest` (opsional `normalize`),
   lalu `body.into_inner().into_valid()?` → 422 dengan pesan per field.
-- Respons: `response::ok`, `response::success(StatusCode::CREATED, ..)`, `response::paginated`.
+- Respons: `response::ok`, `response::success(StatusCode::CREATED, ..)`,
+  `response::paginated("OK", data, page.meta(total))`.
 - Error: kembalikan `AppError::{NotFound, Forbidden, Conflict, ...}`. Detail internal hanya masuk log.
 - Paginasi: `web::Query<PageQuery>` + `rustrest::pagination::paginate(rows, total)`.
+
+## Sesi & token
+
+Akun dikelola admin dengan `users.manage`: `POST /users` (cocok dipasangkan dengan
+`AUTH_REGISTRATION=false`), reset password, dan nonaktifkan/aktifkan lewat
+`PUT /users/{id}/status`. Menonaktifkan juga mencabut semua token, jadi mengaktifkan
+kembali tidak menghidupkan token lama. Akun super-admin hanya bisa dikelola super-admin.
+
+
+JWT berisi `sub` dan `ver` (`users.token_version`). Setiap request terautentikasi
+membandingkan `ver` dengan database, jadi `POST /auth/logout` dan `PUT /auth/password`
+langsung mencabut semua token user tersebut tanpa blocklist. Untuk memaksa logout
+seorang user dari kode: `ctx.auth.revoke_tokens(user_id)`.
 
 ## Migration
 
@@ -114,6 +128,8 @@ curl -H "Authorization: Bearer $T" -F visibility=public -F file=@foto.png https:
 
 - Field opsional `visibility` (`private` default, `public` butuh `files.publish`) harus
   dikirim **sebelum** field `file`. Hanya satu `file`, tanpa field lain.
+- `GET /files` daftar file sendiri (paginasi, terbaru dulu); `files.manage` melihat semua
+  file atau file satu user lewat `?owner_id=`.
 - `GET /files/{id}` metadata (`url` terisi untuk file publik), `GET /files/{id}/download`
   (local: stream attachment; S3: 302 ke presigned URL), `DELETE /files/{id}`.
   Akses: pemilik atau `files.manage`.
@@ -176,13 +192,14 @@ Jaminan yang selalu berlaku:
 | `MIGRATION_DATABASE_URL` | `DATABASE_URL` | user owner schema untuk `migrate` |
 | `RUN_MIGRATIONS` | `true` di development | bila `false`, menolak start selama ada migration pending |
 | `JWT_SECRET` | wajib, ≥ 32 karakter | |
-| `JWT_TTL_MINUTES` | `60` | |
+| `JWT_TTL_MINUTES` | `60` | harus > 0 |
+| `AUTH_REGISTRATION` | `true` | `false` → `POST /auth/register` tidak dipasang (akun dibuat admin) |
 | `CORS_ALLOWED_ORIGINS` | kosong | daftar eksplisit, `*` ditolak |
 | `RATE_LIMIT_PER_SECOND` / `_BURST` | `10` / `30` | global per IP |
 | `AUTH_RATE_LIMIT_PER_MINUTE` / `_BURST` | `10` / `5` | register/login |
 | `UPLOAD_RATE_LIMIT_PER_MINUTE` / `_BURST` | `30` / `10` | `POST /files` |
 | `TRUSTED_PROXIES` | `127.0.0.1,::1` | IP yang boleh mengirim `X-Real-IP` |
-| `SUPERADMIN_EMAIL` / `_PASSWORD` / `_NAME` | kosong | akun super-admin dibuat saat start bila belum ada |
+| `SUPERADMIN_EMAIL` / `_PASSWORD` / `_NAME` | kosong | akun super-admin dibuat saat start bila email belum terdaftar; akun yang sudah ada tidak pernah diubah atau dipromosikan |
 | `STORAGE_DRIVER` | `local` | `local` \| `s3` |
 | `STORAGE_LOCAL_ROOT` | `./storage` | di luar direktori yang disajikan web server |
 | `STORAGE_PUBLIC_BASE_URL` | `/storage` (local), wajib (s3) | set absolut bila frontend beda origin |

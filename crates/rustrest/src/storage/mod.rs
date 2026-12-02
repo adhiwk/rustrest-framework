@@ -27,10 +27,12 @@ pub fn routes(cfg: &mut web::ServiceConfig, upload_limiter: &Limiter) {
     cfg.service(
         web::scope("/files")
             .service(
-                web::resource("").wrap(Governor::new(upload_limiter)).route(
+                web::resource("").route(web::get().to(handler::list)).route(
                     web::post()
                         .to(handler::upload)
-                        .wrap(from_fn(guard::permission("files.upload"))),
+                        .wrap(from_fn(guard::permission("files.upload")))
+                        // Hanya upload yang memakai rate limit upload.
+                        .wrap(Governor::new(upload_limiter)),
                 ),
             )
             .route("/{id}", web::get().to(handler::show))

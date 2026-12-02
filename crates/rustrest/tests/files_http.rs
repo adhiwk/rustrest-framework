@@ -529,3 +529,42 @@ async fn public_files_are_not_throttled_by_global_limiter() {
     db.drop().await;
     std::fs::remove_dir_all(root).ok();
 }
+
+#[actix_web::test]
+async fn list_shows_own_files_and_manage_sees_all() {
+    setup!(db, ctx, app, mem());
+    let (a_id, a) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;
+    let (_, b) = user(&ctx, &db.pool, "b@example.com", &["files.upload"]).await;
+    let (_, manager) = user(&ctx, &db.pool, "m@example.com", &["files.manage"]).await;
+    for t in [&a, &a, &b] {
+        let r = send(&app, upload(t, vec![file_field(png(100))])).await;
+        assert_eq!(r.status, StatusCode::CREATED);
+    }
+
+    let r = send(&app, get(&a, "/api/v1/files?per_page=1")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let j = r.json();
+    assert_eq!(j["meta"]["total"], 2);
+    assert_eq!(j["data"].as_array().unwrap().len(), 1);
+    assert_eq!(j["data"][0]["owner_id"], a_id.to_string());
+
+    // Tanpa files.manage tidak bisa melihat file user lain.
+    let other = format!("/api/v1/files?owner_id={a_id}");
+    assert_eq!(
+        send(&app, get(&b, &other)).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let own = send(&app, get(&a, &other)).await;
+    assert_eq!(own.json()["meta"]["total"], 2);
+
+    assert_eq!(
+        send(&app, get(&manager, "/api/v1/files")).await.json()["meta"]["total"],
+        3
+    );
+    assert_eq!(
+        send(&app, get(&manager, &other)).await.json()["meta"]["total"],
+        2
+    );
+
+    db.drop().await;
+}

@@ -38,6 +38,9 @@ pub struct Config {
     pub run_migrations: bool,
     pub jwt_secret: String,
     pub jwt_ttl_minutes: i64,
+    /// `POST /auth/register` dipasang (`AUTH_REGISTRATION`). Matikan untuk aplikasi
+    /// internal yang akunnya dibuat admin.
+    pub auth_registration: bool,
     pub cors_allowed_origins: Vec<String>,
     pub rate_limit_per_second: u64,
     pub rate_limit_burst: u32,
@@ -148,6 +151,11 @@ impl Config {
             return Err("JWT_SECRET minimal 32 karakter".into());
         }
 
+        let jwt_ttl_minutes: i64 = parse_or("JWT_TTL_MINUTES", 60)?;
+        if jwt_ttl_minutes <= 0 {
+            return Err("JWT_TTL_MINUTES harus > 0".into());
+        }
+
         let cors_allowed_origins: Vec<String> = env::var("CORS_ALLOWED_ORIGINS")
             .unwrap_or_default()
             .split(',')
@@ -182,7 +190,8 @@ impl Config {
             // Default: hanya development yang migrasi otomatis saat start.
             run_migrations: parse_or("RUN_MIGRATIONS", app_env == AppEnv::Development)?,
             jwt_secret,
-            jwt_ttl_minutes: parse_or("JWT_TTL_MINUTES", 60)?,
+            jwt_ttl_minutes,
+            auth_registration: parse_or("AUTH_REGISTRATION", true)?,
             cors_allowed_origins,
             rate_limit_per_second: parse_or("RATE_LIMIT_PER_SECOND", 10)?,
             rate_limit_burst: parse_or("RATE_LIMIT_BURST", 30)?,

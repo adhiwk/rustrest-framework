@@ -185,9 +185,11 @@ impl Server {
         let ctx = web::Data::new(Ctx::new(pool, config.clone(), storage));
         if let Some(seed) = &config.superadmin {
             match ctx.auth.ensure_superadmin(seed).await {
-                Ok(created) => {
-                    tracing::info!(email = %seed.email, created, "akun super-admin bawaan siap")
-                }
+                Ok(true) => tracing::info!(email = %seed.email, "akun super-admin bawaan dibuat"),
+                Ok(false) => tracing::info!(
+                    email = %seed.email,
+                    "SUPERADMIN_EMAIL sudah terdaftar; akun tidak diubah (role super-admin hanya diberikan saat akun dibuat)"
+                ),
                 Err(e) => fatal(format!("gagal menyiapkan akun super-admin bawaan: {e}")),
             }
         }
@@ -246,7 +248,8 @@ impl Mounted {
         let mut api = web::scope("/api/v1");
         if self.enabled(Builtin::Auth) {
             let limiter = self.auth_limiter.clone();
-            api = api.configure(move |c| auth::routes(c, &limiter));
+            let registration = self.ctx.config.auth_registration;
+            api = api.configure(move |c| auth::routes(c, &limiter, registration));
         }
         if self.enabled(Builtin::Users) {
             api = api.configure(users::routes);

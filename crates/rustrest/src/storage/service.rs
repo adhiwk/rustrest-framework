@@ -14,6 +14,7 @@ use super::{
 use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
+    pagination::PageQuery,
 };
 
 /// Permission untuk melihat/mengunduh/menghapus file milik siapa pun.
@@ -136,6 +137,25 @@ impl FileService {
                 "Anda tidak berhak mengakses file ini".into(),
             ))
         }
+    }
+
+    /// File milik `actor`. Dengan `files.manage`: semua file, atau milik `owner_id`.
+    pub async fn list(
+        &self,
+        actor: &AuthUser,
+        owner_id: Option<Uuid>,
+        page: &PageQuery,
+    ) -> AppResult<(Vec<FileRecord>, i64)> {
+        let owner = if actor.can(MANAGE) {
+            owner_id
+        } else if owner_id.is_none_or(|id| id == actor.id) {
+            Some(actor.id)
+        } else {
+            return Err(AppError::Forbidden(
+                "Butuh permission files.manage untuk melihat file user lain".into(),
+            ));
+        };
+        Ok(self.repo.list(owner, page.limit(), page.offset()).await?)
     }
 
     /// Local: stream sebagai attachment. S3: 302 ke presigned URL ber-TTL pendek.

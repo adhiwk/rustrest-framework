@@ -2,10 +2,7 @@ use actix_web::{HttpResponse, http::StatusCode, web};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use rustrest::{
-    prelude::*,
-    response::{self, PageMeta},
-};
+use rustrest::{prelude::*, response};
 
 use super::{
     dto::{PostRequest, PostResponse},
@@ -26,15 +23,7 @@ pub async fn list(
     let page = page.into_inner().into_valid()?;
     let (posts, total) = posts.list(filter.author_id, &page).await?;
     let data: Vec<PostResponse> = posts.into_iter().map(Into::into).collect();
-    Ok(response::paginated(
-        "OK",
-        data,
-        PageMeta {
-            page: page.page,
-            per_page: page.per_page,
-            total,
-        },
-    ))
+    Ok(response::paginated("OK", data, page.meta(total)))
 }
 
 pub async fn get(

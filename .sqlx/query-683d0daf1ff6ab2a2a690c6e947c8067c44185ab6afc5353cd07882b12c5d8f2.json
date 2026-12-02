@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.token_version, u.disabled_at IS NOT NULL AS \"disabled!\",\n                ARRAY(SELECT r.name FROM user_has_roles ur JOIN roles r ON r.id = ur.role_id\n                      WHERE ur.user_id = u.id ORDER BY r.name) AS \"roles!\",\n                ARRAY(SELECT p.name FROM user_has_permissions up JOIN permissions p ON p.id = up.permission_id\n                      WHERE up.user_id = u.id ORDER BY p.name) AS \"direct_permissions!\",\n                ARRAY(SELECT DISTINCT p.name FROM user_has_roles ur\n                      JOIN role_has_permissions rp ON rp.role_id = ur.role_id\n                      JOIN permissions p ON p.id = rp.permission_id\n                      WHERE ur.user_id = u.id ORDER BY p.name) AS \"permissions_via_roles!\"\n             FROM users u WHERE u.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "token_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "token_version"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "disabled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "roles!",
+        "type_info": "VarcharArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "direct_permissions!",
+        "type_info": "VarcharArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "permissions_via_roles!",
+        "type_info": "VarcharArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "683d0daf1ff6ab2a2a690c6e947c8067c44185ab6afc5353cd07882b12c5d8f2"
+}
