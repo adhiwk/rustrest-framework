@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users (email, name, password_hash) VALUES ($1, $2, $3)\n             RETURNING id, email, name, password_hash, created_at, updated_at",
+  "query": "SELECT id, email, name, password_hash, token_version, disabled_at, created_at, updated_at FROM users WHERE email = $1",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,28 @@
       },
       {
         "ordinal": 4,
+        "name": "token_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "token_version"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "disabled_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "disabled_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +81,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 7,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -72,8 +94,6 @@
     ],
     "parameters": {
       "Left": [
-        "Varchar",
-        "Varchar",
         "Text"
       ]
     },
@@ -83,8 +103,10 @@
       false,
       false,
       false,
+      true,
+      false,
       false
     ]
   },
-  "hash": "1dbbd88f646ec75203b5cd36fe7939272b5735e32610503b9f4abac01560e00c"
+  "hash": "4d6c4ffc039c7b45812170af57655a6a31b719c0e6516d5a1058e950ea431329"
 }

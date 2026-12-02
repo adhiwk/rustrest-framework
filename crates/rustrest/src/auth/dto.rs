@@ -44,6 +44,18 @@ impl ValidatedRequest for LoginRequest {
     }
 }
 
+/// `PUT /auth/password`. Aturan panjang password baru sama dengan registrasi.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePasswordRequest {
+    #[validate(length(min = 1, max = 128, message = "wajib diisi"))]
+    pub current_password: String,
+    #[validate(length(min = 8, max = 128, message = "panjang 8-128 karakter"))]
+    pub new_password: String,
+}
+
+impl ValidatedRequest for ChangePasswordRequest {}
+
 #[derive(Debug, Serialize)]
 pub struct TokenResponse {
     pub access_token: String,

@@ -2,7 +2,7 @@ use actix_web::{HttpResponse, http::StatusCode, web};
 
 use super::{
     AuthUser,
-    dto::{LoginRequest, MeResponse, RegisterRequest},
+    dto::{ChangePasswordRequest, LoginRequest, MeResponse, RegisterRequest},
 };
 use crate::{
     ctx::Ctx, error::AppResult, response, users::UserResponse, validation::ValidatedRequest,
@@ -42,4 +42,20 @@ pub async fn me(state: web::Data<Ctx>, actor: AuthUser) -> AppResult<HttpRespons
             permissions,
         },
     ))
+}
+
+pub async fn change_password(
+    state: web::Data<Ctx>,
+    actor: AuthUser,
+    body: web::Json<ChangePasswordRequest>,
+) -> AppResult<HttpResponse> {
+    let req = body.into_inner().into_valid()?;
+    let token = state.auth.change_password(actor.id, req).await?;
+    Ok(response::ok("Password diperbarui", token))
+}
+
+/// Mencabut semua token milik user (semua perangkat).
+pub async fn logout(state: web::Data<Ctx>, actor: AuthUser) -> AppResult<HttpResponse> {
+    state.auth.revoke_tokens(actor.id).await?;
+    Ok(response::no_content())
 }

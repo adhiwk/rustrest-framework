@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use actix_multipart::Multipart;
 use actix_web::{HttpResponse, http::StatusCode, web};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{UploadPolicy, Visibility, detect};
@@ -9,7 +10,9 @@ use crate::{
     auth::AuthUser,
     ctx::Ctx,
     error::{AppError, AppResult},
+    pagination::PageQuery,
     response,
+    validation::ValidatedRequest,
 };
 
 /// Permission untuk mengunggah file publik.
@@ -64,6 +67,27 @@ pub async fn upload(
         "File diunggah",
         ctx.files.to_response(record),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct FileFilter {
+    pub owner_id: Option<Uuid>,
+}
+
+/// `GET /files?page=&per_page=&owner_id=`: file sendiri; `files.manage` melihat semua.
+pub async fn list(
+    ctx: web::Data<Ctx>,
+    actor: AuthUser,
+    page: web::Query<PageQuery>,
+    filter: web::Query<FileFilter>,
+) -> AppResult<HttpResponse> {
+    let page = page.into_inner().into_valid()?;
+    let (files, total) = ctx.files.list(&actor, filter.owner_id, &page).await?;
+    let data: Vec<_> = files
+        .into_iter()
+        .map(|f| ctx.files.to_response(f))
+        .collect();
+    Ok(response::paginated("OK", data, page.meta(total)))
 }
 
 pub async fn show(

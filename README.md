@@ -60,14 +60,19 @@ Setiap respons membawa header `X-Request-Id`, yang sama dengan `request_id` di l
 |---|---|---|
 | GET | `/` | publik; halaman perkenalan rustrest (`Builtin::Welcome`) |
 | GET | `/health` | publik (cek database, 503 jika down) |
-| POST | `/api/v1/auth/register` | publik, rate limit ketat |
+| POST | `/api/v1/auth/register` | publik, rate limit ketat; bisa dimatikan (`AUTH_REGISTRATION=false`) |
 | POST | `/api/v1/auth/login` | publik, rate limit ketat |
 | GET | `/api/v1/auth/me` | login; termasuk `roles` dan `permissions` efektif |
+| PUT | `/api/v1/auth/password` `{"current_password","new_password"}` | login, rate limit ketat; mencabut semua token lama, membalas token baru |
+| POST | `/api/v1/auth/logout` | login; mencabut semua token user (semua perangkat) |
 | GET | `/api/v1/posts?page=&per_page=&author_id=` | `posts.view` (aplikasi contoh) |
 | GET | `/api/v1/posts/{id}` | `posts.view` |
 | POST | `/api/v1/posts` | `posts.create` |
 | PUT/DELETE | `/api/v1/posts/{id}` | pemilik, atau `posts.manage` |
 | GET | `/api/v1/users?page=&per_page=` | `users.view` |
+| POST | `/api/v1/users` `{"email","name","password"}` | `users.manage`; akun baru mendapat role `user` |
+| PUT | `/api/v1/users/{id}/password` `{"password"}` | `users.manage`; mencabut semua token user itu |
+| PUT | `/api/v1/users/{id}/status` `{"disabled":bool}` | `users.manage`; akun nonaktif tidak bisa login dan tokennya ditolak |
 | GET | `/api/v1/users/{id}/access` | `users.view` atau `roles.manage` |
 | PUT | `/api/v1/users/{id}/roles` `{"roles":[..]}` | `roles.manage` (`syncRoles`) |
 | PUT | `/api/v1/users/{id}/permissions` `{"permissions":[..]}` | `roles.manage` (`syncPermissions` langsung) |
@@ -76,6 +81,7 @@ Setiap respons membawa header `X-Request-Id`, yang sama dengan `request_id` di l
 | PUT | `/api/v1/roles/{id}/permissions` `{"permissions":[..]}` | `roles.manage` (`syncPermissions`) |
 | GET/POST | `/api/v1/permissions` `{"name"}` | `roles.manage` |
 | DELETE | `/api/v1/permissions/{id}` | `roles.manage` |
+| GET | `/api/v1/files?page=&per_page=&owner_id=` | login: file sendiri; `files.manage`: semua / per owner |
 | POST | `/api/v1/files` (multipart: `visibility`?, `file`) | `files.upload`; publik butuh `files.publish` |
 | GET | `/api/v1/files/{id}` | pemilik atau `files.manage` |
 | GET | `/api/v1/files/{id}/download` | pemilik atau `files.manage` (S3: 302 presigned) |
@@ -99,6 +105,11 @@ diimplementasikan.
 | `can` + `Gate::before` super-admin | `AuthUser::can` / `can_any` (role `super-admin` selalu lolos) |
 | `syncRoles`, `syncPermissions`, `getAllPermissions` | `PUT .../roles`, `PUT .../permissions`, `GET .../access` |
 | middleware `role:`, `permission:`, `role_or_permission:` | `guard::role(..)`, `guard::permission(..)`, `guard::role_or_permission(..)` |
+
+Permission yang dicek kode framework (`users.view`, `users.manage`, `roles.manage`, `files.*`)
+tidak bisa dihapus lewat API (403). Akun super-admin hanya bisa direset password-nya,
+dinonaktifkan, atau diubah role super-admin-nya oleh super-admin lain. User tidak dihapus,
+melainkan dinonaktifkan, karena tabel aplikasi boleh punya FK `ON DELETE CASCADE` ke `users`.
 
 Seperti Spatie, `|` berarti OR. Contoh memproteksi route di fungsi `routes` modul fitur
 (lihat `apps/api/src/posts/mod.rs`):

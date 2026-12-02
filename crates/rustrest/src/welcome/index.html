@@ -60,7 +60,7 @@ sqlx = { version = <span class="s">"0.9"</span>, default-features = false, featu
 <section class="band flush"><div class="wrap">
   <h2>Yang sudah kamu dapat tanpa menulis apa pun</h2>
   <div class="feat">
-    <div><h3>Auth</h3><ul><li>Register, login, <code>/auth/me</code></li><li>JWT HS256, password Argon2id</li><li>Login anti user-enumeration</li><li>Akun super-admin dari env</li></ul></div>
+    <div><h3>Auth</h3><ul><li>Register (bisa dimatikan), login, <code>/auth/me</code></li><li>Ganti password &amp; logout mencabut token lama</li><li>Admin: buat akun, reset password, nonaktifkan</li><li>JWT HS256, password Argon2id</li><li>Login anti user-enumeration</li><li>Akun super-admin dari env</li></ul></div>
     <div><h3>RBAC ala Spatie</h3><ul><li>Role, permission, sync per user</li><li>Guard <code>permission("a|b")</code>, <code>role(..)</code></li><li>Perubahan role berlaku tanpa login ulang</li><li>Aturan anti eskalasi super-admin</li></ul></div>
     <div><h3>Upload file</h3><ul><li>Local atau S3, satu API</li><li>Tipe dicek dari isi file</li><li>File privat dan publik</li><li>Presigned URL untuk unduhan S3</li></ul></div>
     <div><h3>Data</h3><ul><li>Query dicek saat compile (<code>query!</code>)</li><li>Paginasi + meta seragam</li><li>Migration framework terpisah dari aplikasi</li></ul></div>

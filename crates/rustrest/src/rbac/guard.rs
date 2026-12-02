@@ -23,7 +23,6 @@ use futures_util::future::LocalBoxFuture;
 use crate::auth::AuthUser;
 use crate::error::AppError;
 
-#[cfg_attr(not(test), allow(dead_code))]
 enum Rule {
     Role(Vec<String>),
     Permission(Vec<String>),
@@ -42,7 +41,6 @@ impl Rule {
 
 type MwFuture<B> = LocalBoxFuture<'static, Result<ServiceResponse<B>, Error>>;
 
-#[allow(dead_code)] // API middleware `role:` Spatie; belum dipakai route bawaan
 pub fn role<B: MessageBody + 'static>(
     spec: &str,
 ) -> impl Fn(ServiceRequest, Next<B>) -> MwFuture<B> + 'static {
@@ -55,7 +53,6 @@ pub fn permission<B: MessageBody + 'static>(
     guard(Rule::Permission(split(spec)))
 }
 
-#[allow(dead_code)] // API middleware `role_or_permission:` Spatie
 pub fn role_or_permission<B: MessageBody + 'static>(
     spec: &str,
 ) -> impl Fn(ServiceRequest, Next<B>) -> MwFuture<B> + 'static {

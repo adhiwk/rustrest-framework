@@ -1,5 +1,6 @@
 //! User: entitas, repository, listing.
 
+pub mod dto;
 pub mod handler;
 pub mod repo;
 pub mod service;
@@ -20,6 +21,10 @@ pub struct User {
     pub email: String,
     pub name: String,
     pub password_hash: String,
+    /// Harus sama dengan klaim `ver` JWT; dinaikkan untuk mencabut token lama.
+    pub token_version: i32,
+    /// Terisi bila akun dinonaktifkan admin: login dan token ditolak.
+    pub disabled_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -29,6 +34,7 @@ pub struct UserResponse {
     pub id: Uuid,
     pub email: String,
     pub name: String,
+    pub disabled_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -39,13 +45,15 @@ impl From<User> for UserResponse {
             id: u.id,
             email: u.email,
             name: u.name,
+            disabled_at: u.disabled_at,
             created_at: u.created_at,
             updated_at: u.updated_at,
         }
     }
 }
 
-/// Scope `/users`: listing (`users.view`) dan pengelolaan akses per user (RBAC).
+/// Scope `/users`: listing (`users.view`), pengelolaan akun (`users.manage`), dan
+/// pengelolaan akses per user (RBAC).
 pub fn routes(cfg: &mut web::ServiceConfig) {
     cfg.service(
         web::scope("/users")
@@ -54,6 +62,24 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
                 web::get()
                     .to(handler::list)
                     .wrap(from_fn(guard::permission("users.view"))),
+            )
+            .route(
+                "",
+                web::post()
+                    .to(handler::create)
+                    .wrap(from_fn(guard::permission("users.manage"))),
+            )
+            .route(
+                "/{id}/password",
+                web::put()
+                    .to(handler::reset_password)
+                    .wrap(from_fn(guard::permission("users.manage"))),
+            )
+            .route(
+                "/{id}/status",
+                web::put()
+                    .to(handler::set_status)
+                    .wrap(from_fn(guard::permission("users.manage"))),
             )
             .route(
                 "/{id}/access",

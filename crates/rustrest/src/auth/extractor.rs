@@ -1,7 +1,8 @@
 //! Autentikasi `Authorization: Bearer <JWT>` + hak akses RBAC user.
 //!
-//! JWT hanya membawa `sub`; role & permission dimuat dari database per request
-//! (satu query terindeks), jadi perubahan role/permission langsung berlaku.
+//! JWT hanya membawa `sub` dan `ver`; role, permission, dan `token_version` dimuat
+//! dari database per request (satu query terindeks), jadi perubahan role/permission
+//! dan pencabutan token (logout, ganti password) langsung berlaku.
 //! Hasilnya di-cache di extensions request sehingga middleware RBAC dan handler
 //! tidak memuat ulang.
 //!
@@ -38,7 +39,6 @@ impl AuthUser {
         roles.iter().any(|r| self.has_role(r.as_ref()))
     }
 
-    #[allow(dead_code)] // bagian API (hasAllRoles); belum dipakai route bawaan
     pub fn has_all_roles<S: AsRef<str>>(&self, roles: &[S]) -> bool {
         roles.iter().all(|r| self.has_role(r.as_ref()))
     }
@@ -97,6 +97,12 @@ async fn authenticate(req: &HttpRequest) -> AppResult<AuthUser> {
         .access(claims.sub)
         .await?
         .ok_or_else(|| AppError::Unauthorized("Akun tidak ditemukan".into()))?;
+    if access.token_version != claims.ver {
+        return Err(AppError::Unauthorized("Token sudah dicabut".into()));
+    }
+    if access.disabled {
+        return Err(AppError::Unauthorized("Akun dinonaktifkan".into()));
+    }
     Ok(AuthUser {
         id: claims.sub,
         roles: access.roles,

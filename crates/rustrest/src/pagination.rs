@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use validator::Validate;
 
-use crate::validation::ValidatedRequest;
+use crate::{response::PageMeta, validation::ValidatedRequest};
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct PageQuery {
@@ -28,6 +28,15 @@ impl PageQuery {
     }
     pub fn offset(&self) -> i64 {
         (self.page as i64 - 1) * self.per_page as i64
+    }
+
+    /// `meta` untuk [`crate::response::paginated`].
+    pub fn meta(&self, total: i64) -> PageMeta {
+        PageMeta {
+            page: self.page,
+            per_page: self.per_page,
+            total,
+        }
     }
 }
 
