@@ -25,6 +25,7 @@ apps/api/                aplikasi contoh: domain posts + main.rs 15 baris (binar
 └── src/posts/
 .sqlx/                   cache query sqlx (di-commit)
 scripts/sqlx-prepare.sh  perbarui cache .sqlx/
+scripts/check-features.sh  cek setiap kombinasi Cargo feature (lihat crates/rustrest/README.md)
 deploy/                  systemd unit, Caddyfile, nginx.conf, contoh bucket policy S3
 docs/superpowers/        desain & rencana implementasi
 ```

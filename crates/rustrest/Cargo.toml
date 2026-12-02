@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 description = "Fondasi REST API (Actix + PostgreSQL) untuk proyek internal"
 
+# Integrasi opsional. Aturan menambah feature baru: lihat bagian "Feature" di README.md
+# crate ini (harus aditif: tidak mengubah tipe/signature publik).
+[features]
+default = ["s3"]
+# STORAGE_DRIVER=s3 (AWS S3, MinIO, R2, dll.): presigned URL unduhan.
+s3 = ["object_store/aws"]
+
 [dependencies]
 actix-cors.workspace = true
 actix-governor.workspace = true

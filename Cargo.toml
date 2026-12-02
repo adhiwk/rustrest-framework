@@ -13,7 +13,8 @@ actix-web = "4"
 actix-multipart = "0.8"
 bytes = "1"
 infer = "0.22"
-object_store = { version = "0.14", features = ["aws"] }
+# Feature `aws` diaktifkan lewat feature `s3` milik rustrest.
+object_store = "0.14"
 actix-http = "3"
 ammonia = "4.2.5"
 argon2 = "0.6.0"
