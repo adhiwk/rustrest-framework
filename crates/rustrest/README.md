@@ -53,6 +53,43 @@ Binary yang dihasilkan menerima `serve` (default) dan `migrate`.
 Matikan grup yang tidak dipakai: `.without(rustrest::Builtin::Files)`. Untuk API publik
 yang tidak perlu menampilkan halaman perkenalan: `.without(rustrest::Builtin::Welcome)`.
 
+## Feature
+
+Integrasi yang menambah dependency berat ada di balik Cargo feature, supaya aplikasi
+hanya meng-compile yang dipakai.
+
+| Feature | Default | Isi |
+|---|---|---|
+| `s3` | ya | `STORAGE_DRIVER=s3` (AWS S3, MinIO, R2, dll.) dan presigned URL unduhan |
+
+Tanpa S3 (storage local saja):
+
+```toml
+rustrest = { git = "...", tag = "v0.x.y", default-features = false }
+```
+
+Bila feature mati tetapi env memintanya (mis. `STORAGE_DRIVER=s3`), server menolak
+start dengan pesan yang menyebut nama feature-nya.
+
+### Menambah feature baru
+
+1. Dependency di `[workspace.dependencies]` tanpa feature opsionalnya; di
+   `crates/rustrest/Cargo.toml` jadikan `optional = true` (atau aktifkan sub-feature,
+   seperti `s3 = ["object_store/aws"]`) dan daftarkan di `[features]`.
+2. **Harus aditif.** Cargo menyatukan feature dari semua crate yang memakai rustrest,
+   jadi menyalakan feature tidak boleh mematahkan kode yang ditulis tanpanya: jangan
+   mengubah signature, field publik, atau varian enum menurut feature. Pilihan
+   konfigurasinya tetap ada; tanpa feature, tolak saat start dengan pesan jelas.
+3. Kumpulkan `cfg` di satu tempat, bukan di setiap pemakaian. Contoh `S3Handle` di
+   `storage/store.rs`: tanpa feature tipenya `Infallible`, sehingga `Option<S3Handle>`
+   selalu `None` dan alur kode lainnya tetap sama.
+4. Tambahkan baris feature itu di `scripts/check-features.sh`, test untuk kedua kondisi
+   (`#[cfg(feature = "..")]` / `#[cfg(not(..))]`), dan baris di tabel di atas.
+5. Jalankan `scripts/check-features.sh` (memakai `-D warnings`: import/field yang hanya
+   dipakai satu feature baru ketahuan di kombinasi lain).
+
+Masukkan ke `default` hanya bila mematikannya akan mengejutkan aplikasi yang sudah ada.
+
 ## Menulis route sendiri
 
 ```rust

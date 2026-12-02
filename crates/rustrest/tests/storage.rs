@@ -188,6 +188,23 @@ fn s3_config_without_public_base_url_is_error() {
     assert!(err.contains("STORAGE_PUBLIC_BASE_URL"), "{err}");
 }
 
+/// Varian `S3` selalu ada (feature aditif); tanpa feature `s3` ditolak saat start.
+#[test]
+fn s3_driver_follows_s3_feature() {
+    let vars = |k: &str| match k {
+        "STORAGE_DRIVER" => Some("s3".to_string()),
+        "S3_BUCKET" => Some("b".to_string()),
+        "S3_ENDPOINT" => Some("http://localhost:9000".to_string()),
+        "STORAGE_PUBLIC_BASE_URL" => Some("https://cdn.example.com".to_string()),
+        _ => None,
+    };
+    let result = Storage::from_config(&StorageConfig::from_vars(vars).unwrap());
+    #[cfg(feature = "s3")]
+    assert_eq!(result.map(|s| s.driver()).unwrap(), "s3");
+    #[cfg(not(feature = "s3"))]
+    assert!(result.err().unwrap().contains("feature `s3`"));
+}
+
 #[test]
 fn local_is_default_driver() {
     let cfg = StorageConfig::from_vars(|_| None).unwrap();

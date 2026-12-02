@@ -7,21 +7,25 @@ use chrono::Utc;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream::BoxStream};
 use object_store::{
     Attribute, Attributes, ObjectStore, ObjectStoreExt, PutMultipartOptions, WriteMultipart,
-    aws::{AmazonS3, AmazonS3Builder},
-    local::LocalFileSystem,
-    memory::InMemory,
-    path::Path,
-    signer::{Method, SignedUrlOptions, Signer},
+    local::LocalFileSystem, memory::InMemory, path::Path,
 };
 use uuid::Uuid;
 
 use super::{
     config::{StorageConfig, StorageDriver},
     detect::{SNIFF_LEN, detect},
-    key::{content_disposition, object_key},
+    key::object_key,
     policy::UploadPolicy,
 };
 use crate::error::{AppError, AppResult};
+
+/// Handle S3 untuk presigned URL dan atribut objek. Tanpa feature `s3` tipenya
+/// `Infallible`: `Option<S3Handle>` selalu `None`, sehingga kode di bawah tetap satu
+/// alur tanpa `cfg` di setiap pemakaian.
+#[cfg(feature = "s3")]
+type S3Handle = Arc<object_store::aws::AmazonS3>;
+#[cfg(not(feature = "s3"))]
+type S3Handle = std::convert::Infallible;
 
 /// Jumlah part multipart yang boleh di-upload paralel per file.
 const MAX_CONCURRENT_PARTS: usize = 4;
@@ -42,10 +46,11 @@ pub struct Storage {
 struct Inner {
     store: Arc<dyn ObjectStore>,
     /// Ada hanya untuk driver S3 (presigned URL + atribut objek).
-    s3: Option<Arc<AmazonS3>>,
+    s3: Option<S3Handle>,
     driver: &'static str,
     public_base_url: String,
     global_max: u64,
+    #[cfg_attr(not(feature = "s3"), allow(dead_code))]
     ttl: std::time::Duration,
     idle: std::time::Duration,
 }
@@ -61,12 +66,20 @@ impl Storage {
                     .with_automatic_cleanup(true);
                 (Arc::new(fs), None, "local")
             }
+            #[cfg(not(feature = "s3"))]
+            StorageDriver::S3 { .. } => {
+                return Err(
+                    "STORAGE_DRIVER=s3 butuh rustrest dengan feature `s3` (aktif secara default)"
+                        .into(),
+                );
+            }
+            #[cfg(feature = "s3")]
             StorageDriver::S3 {
                 bucket,
                 region,
                 endpoint,
             } => {
-                let mut b = AmazonS3Builder::from_env()
+                let mut b = object_store::aws::AmazonS3Builder::from_env()
                     .with_bucket_name(bucket)
                     .with_region(region);
                 if let Some(ep) = endpoint {
@@ -98,7 +111,7 @@ impl Storage {
 
     fn build(
         store: Arc<dyn ObjectStore>,
-        s3: Option<Arc<AmazonS3>>,
+        s3: Option<S3Handle>,
         driver: &'static str,
         c: &StorageConfig,
     ) -> Self {
@@ -272,6 +285,19 @@ impl Storage {
         let Some(s3) = &self.inner.s3 else {
             return Ok(None);
         };
+        #[cfg(not(feature = "s3"))]
+        {
+            let _ = (key, download_name);
+            match *s3 {}
+        }
+        #[cfg(feature = "s3")]
+        self.presign(s3, key, download_name).await.map(Some)
+    }
+
+    #[cfg(feature = "s3")]
+    async fn presign(&self, s3: &S3Handle, key: &str, download_name: &str) -> AppResult<String> {
+        use super::key::content_disposition;
+        use object_store::signer::{Method, SignedUrlOptions, Signer};
         let mut opts = SignedUrlOptions::default();
         opts.extra_query.push((
             "response-content-disposition".into(),
@@ -281,7 +307,7 @@ impl Storage {
             .signed_url_opts(Method::GET, &Path::from(key), self.inner.ttl, &opts)
             .await
             .map_err(internal)?;
-        Ok(Some(url.to_string()))
+        Ok(url.to_string())
     }
 }
 
