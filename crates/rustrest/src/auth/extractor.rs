@@ -4,7 +4,8 @@
 //! dari database per request (satu query terindeks), jadi perubahan role/permission
 //! dan pencabutan token (logout, ganti password) langsung berlaku.
 //! Hasilnya di-cache di extensions request sehingga middleware RBAC dan handler
-//! tidak memuat ulang.
+//! tidak memuat ulang. `Ctx` dibaca dari extensions (dipasang oleh router), jadi
+//! extractor ini bekerja di router dengan state apa pun.
 //!
 //! Semantik mengikuti spatie/laravel-permission:
 //! - `has_permission_to` → permission langsung ∪ via role, TANPA bypass super-admin.
@@ -12,8 +13,10 @@
 
 use std::collections::HashSet;
 
-use actix_web::{FromRequest, HttpMessage, HttpRequest, dev::Payload, http::header, web};
-use futures_util::future::LocalBoxFuture;
+use axum::{
+    extract::FromRequestParts,
+    http::{header, request::Parts},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -63,36 +66,32 @@ impl AuthUser {
     }
 }
 
-impl FromRequest for AuthUser {
-    type Error = AppError;
-    type Future = LocalBoxFuture<'static, Result<Self, Self::Error>>;
+impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
+    type Rejection = AppError;
 
-    fn from_request(req: &HttpRequest, _: &mut Payload) -> Self::Future {
-        if let Some(user) = req.extensions().get::<AuthUser>() {
-            let user = user.clone();
-            return Box::pin(async move { Ok(user) });
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> AppResult<Self> {
+        if let Some(user) = parts.extensions.get::<AuthUser>() {
+            return Ok(user.clone());
         }
-        let req = req.clone();
-        Box::pin(async move {
-            let user = authenticate(&req).await?;
-            req.extensions_mut().insert(user.clone());
-            Ok(user)
-        })
+        let user = authenticate(parts).await?;
+        parts.extensions.insert(user.clone());
+        Ok(user)
     }
 }
 
-async fn authenticate(req: &HttpRequest) -> AppResult<AuthUser> {
-    let state = req
-        .app_data::<web::Data<Ctx>>()
+async fn authenticate(parts: &Parts) -> AppResult<AuthUser> {
+    let ctx = parts
+        .extensions
+        .get::<Ctx>()
         .ok_or_else(|| AppError::Internal("Ctx tidak terdaftar".into()))?;
-    let token = req
-        .headers()
+    let token = parts
+        .headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(|| AppError::Unauthorized("Token autentikasi diperlukan".into()))?;
-    let claims = state.auth.verify_token(token.trim())?;
-    let access = state
+    let claims = ctx.auth.verify_token(token.trim())?;
+    let access = ctx
         .rbac
         .access(claims.sub)
         .await?

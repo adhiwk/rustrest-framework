@@ -185,7 +185,7 @@ impl AuthService {
 
 /// Argon2 berat CPU → dijalankan di thread pool blocking agar tidak menahan worker async.
 async fn hash_password(password: String) -> AppResult<String> {
-    actix_web::web::block(move || {
+    tokio::task::spawn_blocking(move || {
         Argon2::default()
             .hash_password(password.as_bytes())
             .map(|h| h.to_string())
@@ -195,7 +195,7 @@ async fn hash_password(password: String) -> AppResult<String> {
 }
 
 async fn verify_password(password: String, hash: String) -> AppResult<bool> {
-    actix_web::web::block(move || {
+    tokio::task::spawn_blocking(move || {
         let parsed = PasswordHash::new(&hash)
             .map_err(|e| AppError::Internal(format!("argon2 parse: {e}")))?;
         Ok(Argon2::default()

@@ -5,23 +5,23 @@
 //! rustrest::Server::from_env()
 //!     .migrations(&MIGRATIONS)
 //!     .state(|ctx| PostService::new(ctx.pool.clone()))
-//!     .routes(posts::routes)
+//!     .routes(posts::routes())
 //!     .run()
 //!     .await
 //! ```
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use actix_cors::Cors;
-use actix_governor::Governor;
-use actix_web::{
-    App, HttpResponse, HttpServer,
+use axum::{
+    Extension, Router,
+    extract::DefaultBodyLimit,
     http::{Method, header},
-    middleware::from_fn,
-    web,
+    middleware::{from_fn, from_fn_with_state},
+    routing::get,
 };
 use sqlx::migrate::Migrator;
-use tracing_actix_web::TracingLogger;
+use tokio::{net::TcpListener, sync::Notify};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::{
@@ -32,7 +32,7 @@ use crate::{
     error::AppError,
     health,
     http::{
-        extractors::{json_config, path_config, query_config},
+        extractors::MAX_JSON_BYTES,
         rate_limit::{self, Limiter},
         request_id,
         security::security_headers,
@@ -43,6 +43,9 @@ use crate::{
 };
 
 static NO_MIGRATIONS: Migrator = Migrator::DEFAULT;
+
+/// Batas waktu menyelesaikan request yang sedang berjalan setelah sinyal berhenti.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 
 /// Kelompok route bawaan yang bisa dimatikan dengan [`Server::without`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,14 +62,12 @@ pub enum Builtin {
     Welcome,
 }
 
-type StateFactory = Box<dyn FnOnce(&Ctx) -> Registrar>;
-type Registrar = Arc<dyn Fn(&mut web::ServiceConfig) + Send + Sync>;
-type RoutesFn = fn(&mut web::ServiceConfig);
+type StateFn = Box<dyn FnOnce(&Ctx, Router) -> Router + Send>;
 
 pub struct Server {
     migrations: &'static Migrator,
-    states: Vec<StateFactory>,
-    routes: Vec<RoutesFn>,
+    states: Vec<StateFn>,
+    routes: Vec<Router>,
     disabled: Vec<Builtin>,
 }
 
@@ -97,20 +98,21 @@ impl Server {
         self
     }
 
-    /// State aplikasi, dibuat sekali dari `Ctx` lalu didaftarkan sebagai `web::Data<T>`.
-    pub fn state<T: Send + Sync + 'static>(mut self, f: impl FnOnce(&Ctx) -> T + 'static) -> Self {
-        self.states.push(Box::new(move |ctx| {
-            let data = web::Data::new(f(ctx));
-            Arc::new(move |cfg: &mut web::ServiceConfig| {
-                cfg.app_data(data.clone());
-            })
-        }));
+    /// State aplikasi, dibuat sekali dari `Ctx` lalu tersedia di handler sebagai
+    /// `Extension<T>`. `T` di-clone per request, jadi simpan handle murah
+    /// (mis. `PgPool`) atau bungkus dengan `Arc`.
+    pub fn state<T: Clone + Send + Sync + 'static>(
+        mut self,
+        f: impl FnOnce(&Ctx) -> T + Send + 'static,
+    ) -> Self {
+        self.states
+            .push(Box::new(move |ctx, router| router.layer(Extension(f(ctx)))));
         self
     }
 
-    /// Route aplikasi, dipasang di dalam scope `/api/v1`.
-    pub fn routes(mut self, f: RoutesFn) -> Self {
-        self.routes.push(f);
+    /// Route aplikasi, dipasang di bawah `/api/v1`.
+    pub fn routes(mut self, routes: Router) -> Self {
+        self.routes.push(routes);
         self
     }
 
@@ -119,33 +121,75 @@ impl Server {
         self
     }
 
-    /// Wujudkan state & limiter sekali; hasilnya dipasang ke setiap worker
-    /// (atau ke `App` buatan sendiri, mis. di test) lewat [`Mounted::configure`].
-    pub fn prepare(self, ctx: web::Data<Ctx>) -> Mounted {
-        let auth_limiter = rate_limit::limiter(
-            &ctx.config.trusted_proxies,
-            60_000 / ctx.config.auth_rate_limit_per_minute.max(1),
-            ctx.config.auth_rate_limit_burst,
+    fn enabled(&self, b: Builtin) -> bool {
+        !self.disabled.contains(&b)
+    }
+
+    /// Router lengkap: route bawaan + aplikasi, state, rate limit, CORS, header
+    /// keamanan, request ID. Dipakai [`Server::run`]; di test panggil langsung dan
+    /// pasang `MockConnectInfo` (rate limit butuh IP klien).
+    pub fn router(mut self, ctx: Ctx) -> Router {
+        let config = &ctx.config;
+        let proxies = &config.trusted_proxies;
+        let global_limiter = Limiter::per_second(
+            proxies,
+            config.rate_limit_per_second,
+            config.rate_limit_burst,
         );
-        let upload_limiter = rate_limit::limiter(
-            &ctx.config.trusted_proxies,
-            60_000 / ctx.config.upload_rate_limit_per_minute.max(1),
-            ctx.config.upload_rate_limit_burst,
-        );
-        let global_limiter = rate_limit::limiter(
-            &ctx.config.trusted_proxies,
-            1000 / ctx.config.rate_limit_per_second.max(1),
-            ctx.config.rate_limit_burst,
-        );
-        Mounted {
-            global_limiter,
-            upload_limiter,
-            states: self.states.into_iter().map(|f| f(&ctx)).collect(),
-            ctx,
-            routes: self.routes,
-            disabled: self.disabled,
-            auth_limiter,
+
+        let mut api = Router::new();
+        if self.enabled(Builtin::Auth) {
+            let limiter = Limiter::per_minute(
+                proxies,
+                config.auth_rate_limit_per_minute,
+                config.auth_rate_limit_burst,
+            );
+            api = api.merge(auth::routes(&limiter, config.auth_registration));
         }
+        if self.enabled(Builtin::Users) {
+            api = api.merge(users::routes());
+        }
+        if self.enabled(Builtin::Rbac) {
+            api = api.merge(rbac::routes());
+        }
+        if self.enabled(Builtin::Files) {
+            let limiter = Limiter::per_minute(
+                proxies,
+                config.upload_rate_limit_per_minute,
+                config.upload_rate_limit_burst,
+            );
+            api = api.merge(storage::routes(&limiter, ctx.storage.max_bytes()));
+        }
+        for routes in std::mem::take(&mut self.routes) {
+            api = api.merge(routes);
+        }
+
+        let mut limited = Router::new().route("/health", get(health::health));
+        if self.enabled(Builtin::Welcome) {
+            limited = limited.merge(welcome::routes());
+        }
+        let limited = limited.nest("/api/v1", api);
+        let limited = limited
+            .fallback(not_found)
+            .method_not_allowed_fallback(method_not_allowed)
+            .layer(from_fn_with_state(global_limiter, rate_limit::enforce));
+
+        // File publik (untuk <img src>) di luar rate limit global: satu halaman bisa
+        // memuat puluhan gambar sekaligus. Path divalidasi ketat sebelum menyentuh disk.
+        let mut app = limited;
+        if self.enabled(Builtin::Files) && ctx.storage.driver() != "s3" {
+            app = app.merge(storage::public_routes());
+        }
+        for state in self.states {
+            app = state(&ctx, app);
+        }
+
+        // Urutan layer: yang terakhir dipasang = paling luar.
+        let app = app
+            .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
+            .layer(cors(&ctx.config.cors_allowed_origins))
+            .layer(Extension(ctx));
+        security_headers(app).layer(from_fn(request_id::request_id))
     }
 
     pub async fn run(self) -> std::io::Result<()> {
@@ -182,7 +226,7 @@ impl Server {
         let storage = Storage::from_config(&config.storage)
             .unwrap_or_else(|e| fatal(format!("storage tidak valid: {e}")));
         tracing::info!(driver = storage.driver(), "storage siap");
-        let ctx = web::Data::new(Ctx::new(pool, config.clone(), storage));
+        let ctx = Ctx::new(pool, config.clone(), storage);
         if let Some(seed) = &config.superadmin {
             match ctx.auth.ensure_superadmin(seed).await {
                 Ok(true) => tracing::info!(email = %seed.email, "akun super-admin bawaan dibuat"),
@@ -194,122 +238,87 @@ impl Server {
             }
         }
 
-        let mounted = self.prepare(ctx);
-        let bind = (config.host.clone(), config.port);
-        let app_env = config.app_env;
+        let app = self.router(ctx);
+        let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
+        tracing::info!(
+            env = ?config.app_env,
+            "server berjalan di {}",
+            browsable_url(listener.local_addr()?)
+        );
 
-        let server = HttpServer::new(move || {
-            // Urutan wrap: yang terakhir dipasang = paling luar.
-            App::new()
-                .configure(|c| mounted.configure(c))
-                .wrap(cors(&config.cors_allowed_origins))
-                .wrap(security_headers())
-                .wrap(from_fn(request_id::expose_request_id))
-                .wrap(TracingLogger::default())
-        })
-        .bind(bind)?
-        .shutdown_timeout(30);
-        for addr in server.addrs() {
-            tracing::info!(env = ?app_env, "server berjalan di {}", browsable_url(addr));
+        let stopping = Arc::new(Notify::new());
+        let server = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal(stopping.clone()));
+        tokio::select! {
+            res = server => res,
+            () = async {
+                stopping.notified().await;
+                tokio::time::sleep(SHUTDOWN_GRACE).await;
+            } => {
+                tracing::warn!("request belum selesai setelah {SHUTDOWN_GRACE:?}; server dihentikan paksa");
+                Ok(())
+            }
         }
-        server.run().await
     }
+}
+
+/// Selesai saat Ctrl+C / SIGTERM diterima; `stopping` memulai hitungan mundur paksa.
+async fn shutdown_signal(stopping: Arc<Notify>) {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("gagal memasang handler Ctrl+C");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("gagal memasang handler SIGTERM")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    tracing::info!("sinyal berhenti diterima; menyelesaikan request yang berjalan");
+    stopping.notify_one();
 }
 
 /// URL yang bisa langsung diklik untuk alamat yang di-bind. Alamat wildcard
 /// (`0.0.0.0` / `::`) tidak bisa dibuka di browser, jadi diganti loopback.
-fn browsable_url(mut addr: std::net::SocketAddr) -> String {
+fn browsable_url(mut addr: SocketAddr) -> String {
     if addr.ip().is_unspecified() {
         addr.set_ip(match addr {
-            std::net::SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
-            std::net::SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+            SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
         });
     }
     format!("http://{addr}")
 }
 
-/// Hasil [`Server::prepare`]: murah di-clone, dipasang per worker.
-#[derive(Clone)]
-pub struct Mounted {
-    ctx: web::Data<Ctx>,
-    states: Vec<Registrar>,
-    routes: Vec<RoutesFn>,
-    disabled: Vec<Builtin>,
-    global_limiter: Limiter,
-    auth_limiter: Limiter,
-    upload_limiter: Limiter,
-}
-
-impl Mounted {
-    fn enabled(&self, b: Builtin) -> bool {
-        !self.disabled.contains(&b)
-    }
-
-    pub fn configure(&self, cfg: &mut web::ServiceConfig) {
-        cfg.app_data(self.ctx.clone())
-            .app_data(json_config())
-            .app_data(path_config())
-            .app_data(query_config());
-        for register in &self.states {
-            register(cfg);
-        }
-        // File publik (untuk <img src>) di luar rate limit global: satu halaman bisa
-        // memuat puluhan gambar sekaligus. Path divalidasi ketat sebelum menyentuh disk.
-        if self.enabled(Builtin::Files) && self.ctx.storage.driver() != "s3" {
-            storage::public_routes(cfg);
-        }
-
-        let mut api = web::scope("/api/v1");
-        if self.enabled(Builtin::Auth) {
-            let limiter = self.auth_limiter.clone();
-            let registration = self.ctx.config.auth_registration;
-            api = api.configure(move |c| auth::routes(c, &limiter, registration));
-        }
-        if self.enabled(Builtin::Users) {
-            api = api.configure(users::routes);
-        }
-        if self.enabled(Builtin::Rbac) {
-            api = api.configure(rbac::routes);
-        }
-        if self.enabled(Builtin::Files) {
-            let limiter = self.upload_limiter.clone();
-            api = api.configure(move |c| storage::routes(c, &limiter));
-        }
-        for routes in &self.routes {
-            api = api.configure(*routes);
-        }
-        cfg.service(
-            web::scope("")
-                .wrap(Governor::new(&self.global_limiter))
-                .route("/health", web::get().to(health::health))
-                .configure(|c| {
-                    if self.enabled(Builtin::Welcome) {
-                        welcome::routes(c);
-                    }
-                })
-                .service(api)
-                .default_service(web::to(not_found)),
-        );
-    }
-}
-
 /// CORS eksplisit per origin. `Content-Disposition` diekspos agar frontend bisa
 /// membaca nama file unduhan; `X-Request-Id` untuk pelaporan error.
-fn cors(origins: &[String]) -> Cors {
-    origins
-        .iter()
-        .fold(Cors::default(), |c, origin| c.allowed_origin(origin))
-        .allowed_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allowed_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
-        .expose_headers([
-            header::HeaderName::from_static("x-request-id"),
-            header::CONTENT_DISPOSITION,
-        ])
-        .max_age(3600)
+fn cors(origins: &[String]) -> CorsLayer {
+    let origins = origins.iter().filter_map(|o| o.parse().ok());
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        .expose_headers([request_id::HEADER, header::CONTENT_DISPOSITION])
+        .max_age(Duration::from_secs(3600))
 }
 
-pub async fn not_found() -> Result<HttpResponse, AppError> {
-    Err(AppError::NotFound("Endpoint tidak ditemukan".into()))
+pub async fn not_found() -> AppError {
+    AppError::NotFound("Endpoint tidak ditemukan".into())
+}
+
+async fn method_not_allowed() -> AppError {
+    AppError::MethodNotAllowed
 }
 
 /// `<binary> migrate`: terapkan migration memakai `MIGRATION_DATABASE_URL`
@@ -353,24 +362,22 @@ fn init_tracing(json_logs: bool) {
 
 #[cfg(test)]
 mod tests {
-    use actix_web::{App, HttpResponse, test, web};
+    use axum::{body::Body, http::Request, routing::get};
+    use tower::ServiceExt;
 
     use super::*;
 
-    #[actix_web::test]
+    #[tokio::test]
     async fn cors_exposes_request_id_and_content_disposition() {
         let origins = vec!["http://localhost:3000".to_string()];
-        let app = test::init_service(
-            App::new()
-                .route("/x", web::get().to(HttpResponse::Ok))
-                .wrap(cors(&origins)),
-        )
-        .await;
-        let req = test::TestRequest::get()
-            .uri("/x")
-            .insert_header((header::ORIGIN, "http://localhost:3000"))
-            .to_request();
-        let res = test::call_service(&app, req).await;
+        let app = Router::new()
+            .route("/x", get(|| async { "ok" }))
+            .layer(cors(&origins));
+        let req = Request::get("/x")
+            .header(header::ORIGIN, "http://localhost:3000")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
         let exposed = res
             .headers()
             .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
@@ -380,5 +387,18 @@ mod tests {
             .to_ascii_lowercase();
         assert!(exposed.contains("x-request-id"), "{exposed}");
         assert!(exposed.contains("content-disposition"), "{exposed}");
+    }
+
+    #[test]
+    fn browsable_url_replaces_wildcard_with_loopback() {
+        assert_eq!(
+            browsable_url("0.0.0.0:8080".parse().unwrap()),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(browsable_url("[::]:80".parse().unwrap()), "http://[::1]:80");
+        assert_eq!(
+            browsable_url("192.168.1.5:3000".parse().unwrap()),
+            "http://192.168.1.5:3000"
+        );
     }
 }

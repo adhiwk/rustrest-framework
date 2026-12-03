@@ -17,36 +17,44 @@ pub use repo::FileRecord;
 pub use service::FileService;
 pub use store::{Storage, Stored};
 
-use actix_governor::Governor;
-use actix_web::{middleware::from_fn, web};
+use axum::{
+    Router, extract::DefaultBodyLimit, handler::Handler, middleware::from_fn_with_state,
+    routing::get,
+};
 
-use crate::{http::rate_limit::Limiter, rbac::guard};
+use crate::{
+    http::rate_limit::{self, Limiter},
+    rbac::guard,
+};
 
-/// Scope `/files` (di bawah `/api/v1`). Upload memakai rate limit tersendiri.
-pub fn routes(cfg: &mut web::ServiceConfig, upload_limiter: &Limiter) {
-    cfg.service(
-        web::scope("/files")
-            .service(
-                web::resource("").route(web::get().to(handler::list)).route(
-                    web::post()
-                        .to(handler::upload)
-                        .wrap(from_fn(guard::permission("files.upload")))
-                        // Hanya upload yang memakai rate limit upload.
-                        .wrap(Governor::new(upload_limiter)),
-                ),
-            )
-            .route("/{id}", web::get().to(handler::show))
-            .route("/{id}/download", web::get().to(handler::download))
-            .route("/{id}", web::delete().to(handler::delete)),
-    );
+/// Ruang untuk header multipart & field teks di atas ukuran file.
+const MULTIPART_OVERHEAD: u64 = 64 * 1024;
+
+/// Route `/files` (di bawah `/api/v1`). Upload memakai rate limit tersendiri dan
+/// batas body `UPLOAD_MAX_BYTES` (route lain dibatasi 64 KiB).
+pub fn routes(upload_limiter: &Limiter, upload_max_bytes: u64) -> Router {
+    let body_limit =
+        usize::try_from(upload_max_bytes.saturating_add(MULTIPART_OVERHEAD)).unwrap_or(usize::MAX);
+    let upload = handler::upload
+        .layer(guard::permission("files.upload"))
+        // Hanya upload yang memakai rate limit upload.
+        .layer(from_fn_with_state(
+            upload_limiter.clone(),
+            rate_limit::enforce,
+        ))
+        .layer(DefaultBodyLimit::max(body_limit));
+    Router::new()
+        .route("/files", get(handler::list).post(upload))
+        .route("/files/{id}", get(handler::show).delete(handler::delete))
+        .route("/files/{id}/download", get(handler::download))
 }
 
 /// `/storage/public/...` untuk driver local (S3 menyajikan file publik dari bucket/CDN).
-pub fn public_routes(cfg: &mut web::ServiceConfig) {
-    cfg.route(
+pub fn public_routes() -> Router {
+    Router::new().route(
         "/storage/public/{yyyy}/{mm}/{name}",
-        web::get().to(handler::serve_public),
-    );
+        get(handler::serve_public),
+    )
 }
 
 use serde::{Deserialize, Serialize};

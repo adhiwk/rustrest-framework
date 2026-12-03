@@ -3,7 +3,12 @@
 
 use std::collections::HashMap;
 
-use actix_web::{HttpResponse, ResponseError, http::StatusCode};
+use axum::{
+    Json,
+    extract::rejection::{JsonRejection, PathRejection, QueryRejection},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 use serde::Serialize;
 use validator::ValidationErrors;
 
@@ -25,6 +30,10 @@ pub enum AppError {
     PayloadTooLarge(String),
     #[error("{0}")]
     UnsupportedMediaType(String),
+    #[error("{0}")]
+    TooManyRequests(String),
+    #[error("method not allowed")]
+    MethodNotAllowed,
     #[error("service unavailable")]
     Unavailable,
     #[error("internal error: {0}")]
@@ -39,8 +48,8 @@ struct ErrorBody<'a> {
     errors: Option<&'a HashMap<String, Vec<String>>>,
 }
 
-impl ResponseError for AppError {
-    fn status_code(&self) -> StatusCode {
+impl AppError {
+    pub fn status(&self) -> StatusCode {
         match self {
             Self::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
@@ -50,13 +59,17 @@ impl ResponseError for AppError {
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
+}
 
-    fn error_response(&self) -> HttpResponse {
-        let (message, errors) = match self {
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (message, errors) = match &self {
             Self::Validation(e) => ("Validasi gagal", Some(e)),
             Self::BadRequest(m)
             | Self::Unauthorized(m)
@@ -64,19 +77,22 @@ impl ResponseError for AppError {
             | Self::NotFound(m)
             | Self::Conflict(m)
             | Self::PayloadTooLarge(m)
-            | Self::UnsupportedMediaType(m) => (m.as_str(), None),
+            | Self::UnsupportedMediaType(m)
+            | Self::TooManyRequests(m) => (m.as_str(), None),
+            Self::MethodNotAllowed => ("Method tidak diizinkan untuk endpoint ini", None),
             Self::Unavailable => ("Layanan sedang tidak tersedia", None),
             Self::Internal(detail) => {
-                // Detail hanya ke log server (ikut span request_id dari TracingLogger).
+                // Detail hanya ke log server (ikut span request_id).
                 tracing::error!(error = %detail, "internal server error");
                 ("Terjadi kesalahan pada server", None)
             }
         };
-        HttpResponse::build(self.status_code()).json(ErrorBody {
+        let body = Json(ErrorBody {
             status: "error",
             message,
             errors,
-        })
+        });
+        (self.status(), body).into_response()
     }
 }
 
@@ -121,9 +137,43 @@ impl From<ValidationErrors> for AppError {
     }
 }
 
-impl From<actix_web::error::BlockingError> for AppError {
-    fn from(e: actix_web::error::BlockingError) -> Self {
+impl From<tokio::task::JoinError> for AppError {
+    fn from(e: tokio::task::JoinError) -> Self {
         Self::Internal(e.to_string())
+    }
+}
+
+impl From<JsonRejection> for AppError {
+    fn from(e: JsonRejection) -> Self {
+        match e {
+            JsonRejection::MissingJsonContentType(_) => {
+                Self::BadRequest("Content-Type harus application/json".into())
+            }
+            JsonRejection::JsonDataError(e) => Self::BadRequest(format!(
+                "JSON tidak valid: {}",
+                std::error::Error::source(&e).map_or_else(|| e.body_text(), |s| s.to_string())
+            )),
+            JsonRejection::JsonSyntaxError(e) => Self::BadRequest(format!(
+                "JSON tidak valid: {}",
+                std::error::Error::source(&e).map_or_else(|| e.body_text(), |s| s.to_string())
+            )),
+            e if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                Self::PayloadTooLarge("Payload terlalu besar".into())
+            }
+            _ => Self::BadRequest("Body request tidak valid".into()),
+        }
+    }
+}
+
+impl From<PathRejection> for AppError {
+    fn from(_: PathRejection) -> Self {
+        Self::BadRequest("Parameter path tidak valid".into())
+    }
+}
+
+impl From<QueryRejection> for AppError {
+    fn from(_: QueryRejection) -> Self {
+        Self::BadRequest("Query string tidak valid".into())
     }
 }
 
@@ -136,12 +186,18 @@ mod tests {
     #[test]
     fn error_status_codes() {
         assert_eq!(
-            AppError::PayloadTooLarge("x".into()).status_code(),
+            AppError::PayloadTooLarge("x".into()).status(),
             StatusCode::PAYLOAD_TOO_LARGE
         );
         assert_eq!(
-            AppError::UnsupportedMediaType("x".into()).status_code(),
+            AppError::UnsupportedMediaType("x".into()).status(),
             StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            AppError::TooManyRequests("x".into())
+                .into_response()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
         );
     }
 }

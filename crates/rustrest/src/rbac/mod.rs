@@ -7,31 +7,34 @@ pub mod handler;
 pub mod repo;
 pub mod service;
 
-use actix_web::{middleware::from_fn, web};
+use axum::{
+    Router,
+    routing::{delete, get, put},
+};
 
 pub use repo::RbacRepository;
 pub use service::RbacService;
 
 /// `/roles` dan `/permissions` (perlu `roles.manage`).
 /// Route akses per user ada di `users::routes` (`/users/{id}/...`).
-pub fn routes(cfg: &mut web::ServiceConfig) {
-    cfg.service(
-        web::scope("/roles")
-            .wrap(from_fn(guard::permission("roles.manage")))
-            .route("", web::get().to(handler::list_roles))
-            .route("", web::post().to(handler::create_role))
-            .route("/{id}", web::get().to(handler::get_role))
-            .route("/{id}", web::delete().to(handler::delete_role))
-            .route(
-                "/{id}/permissions",
-                web::put().to(handler::sync_role_permissions),
-            ),
-    )
-    .service(
-        web::scope("/permissions")
-            .wrap(from_fn(guard::permission("roles.manage")))
-            .route("", web::get().to(handler::list_permissions))
-            .route("", web::post().to(handler::create_permission))
-            .route("/{id}", web::delete().to(handler::delete_permission)),
-    );
+pub fn routes() -> Router {
+    Router::new()
+        .route(
+            "/roles",
+            get(handler::list_roles).post(handler::create_role),
+        )
+        .route(
+            "/roles/{id}",
+            get(handler::get_role).delete(handler::delete_role),
+        )
+        .route(
+            "/roles/{id}/permissions",
+            put(handler::sync_role_permissions),
+        )
+        .route(
+            "/permissions",
+            get(handler::list_permissions).post(handler::create_permission),
+        )
+        .route("/permissions/{id}", delete(handler::delete_permission))
+        .route_layer(guard::permission("roles.manage"))
 }

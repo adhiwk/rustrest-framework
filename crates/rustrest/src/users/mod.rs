@@ -5,7 +5,11 @@ pub mod handler;
 pub mod repo;
 pub mod service;
 
-use actix_web::{middleware::from_fn, web};
+use axum::{
+    Router,
+    handler::Handler,
+    routing::{get, put},
+};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
@@ -52,52 +56,35 @@ impl From<User> for UserResponse {
     }
 }
 
-/// Scope `/users`: listing (`users.view`), pengelolaan akun (`users.manage`), dan
+/// Route `/users`: listing (`users.view`), pengelolaan akun (`users.manage`), dan
 /// pengelolaan akses per user (RBAC).
-pub fn routes(cfg: &mut web::ServiceConfig) {
-    cfg.service(
-        web::scope("/users")
-            .route(
-                "",
-                web::get()
-                    .to(handler::list)
-                    .wrap(from_fn(guard::permission("users.view"))),
-            )
-            .route(
-                "",
-                web::post()
-                    .to(handler::create)
-                    .wrap(from_fn(guard::permission("users.manage"))),
-            )
-            .route(
-                "/{id}/password",
-                web::put()
-                    .to(handler::reset_password)
-                    .wrap(from_fn(guard::permission("users.manage"))),
-            )
-            .route(
-                "/{id}/status",
-                web::put()
-                    .to(handler::set_status)
-                    .wrap(from_fn(guard::permission("users.manage"))),
-            )
-            .route(
-                "/{id}/access",
-                web::get()
-                    .to(rbac::handler::user_access)
-                    .wrap(from_fn(guard::permission("users.view|roles.manage"))),
-            )
-            .route(
-                "/{id}/roles",
-                web::put()
-                    .to(rbac::handler::sync_user_roles)
-                    .wrap(from_fn(guard::permission("roles.manage"))),
-            )
-            .route(
-                "/{id}/permissions",
-                web::put()
-                    .to(rbac::handler::sync_user_permissions)
-                    .wrap(from_fn(guard::permission("roles.manage"))),
-            ),
-    );
+pub fn routes() -> Router {
+    let manage = || guard::permission("users.manage");
+    let roles = || guard::permission("roles.manage");
+    Router::new()
+        .route(
+            "/users",
+            get(handler::list.layer(guard::permission("users.view")))
+                .post(handler::create.layer(manage())),
+        )
+        .route(
+            "/users/{id}/password",
+            put(handler::reset_password.layer(manage())),
+        )
+        .route(
+            "/users/{id}/status",
+            put(handler::set_status.layer(manage())),
+        )
+        .route(
+            "/users/{id}/access",
+            get(rbac::handler::user_access.layer(guard::permission("users.view|roles.manage"))),
+        )
+        .route(
+            "/users/{id}/roles",
+            put(rbac::handler::sync_user_roles.layer(roles())),
+        )
+        .route(
+            "/users/{id}/permissions",
+            put(rbac::handler::sync_user_permissions.layer(roles())),
+        )
 }

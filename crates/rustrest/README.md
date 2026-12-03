@@ -1,6 +1,6 @@
 # rustrest
 
-Fondasi REST API internal: Actix Web 4 + PostgreSQL + sqlx 0.9. Satu dependensi
+Fondasi REST API internal: Axum 0.8 (tokio + tower) + PostgreSQL + sqlx 0.9. Satu dependensi
 memberi config per environment, format respons/error seragam, request-id, security
 headers, CORS, rate limit, auth JWT + Argon2, RBAC ala spatie/laravel-permission,
 paginasi, perintah `migrate`, seeding super-admin, dan upload file (local/S3).
@@ -14,7 +14,8 @@ Aplikasi cukup menulis domain, route, dan migration-nya sendiri. Contoh lengkap:
 # Cargo.toml
 [dependencies]
 rustrest = { git = "ssh://git@<host>/<org>/backend-rust.git", tag = "v0.1.0" }
-actix-web = "4"
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate", "macros"] }
 ```
 
@@ -26,18 +27,21 @@ use sqlx::migrate::Migrator;
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
-#[actix_web::main]
+#[tokio::main]
 async fn main() -> std::io::Result<()> {
     rustrest::Server::from_env()
         .migrations(&MIGRATIONS)                                   // migration aplikasi
-        .state(|ctx| posts::PostService::new(ctx.pool.clone()))   // → web::Data<PostService>
-        .routes(posts::routes)                                    // dipasang di /api/v1
+        .state(|ctx| posts::PostService::new(ctx.pool.clone()))   // → Extension<PostService>
+        .routes(posts::routes())                                  // dipasang di /api/v1
         .run()                                                    // `serve` | `migrate`
         .await
 }
 ```
 
-Binary yang dihasilkan menerima `serve` (default) dan `migrate`.
+Binary yang dihasilkan menerima `serve` (default) dan `migrate`. Saat start, log
+menampilkan URL yang bisa langsung diklik (`server berjalan di http://127.0.0.1:8080`).
+Ctrl+C / SIGTERM menghentikan server dengan rapi: request yang sedang berjalan diberi
+waktu hingga 30 detik.
 
 ### Route bawaan
 
@@ -93,34 +97,65 @@ Masukkan ke `default` hanya bila mematikannya akan mengejutkan aplikasi yang sud
 ## Menulis route sendiri
 
 ```rust
-use actix_web::{HttpResponse, middleware::from_fn, web};
+use axum::{Extension, Router, handler::Handler, response::Response, routing::get};
 use rustrest::{prelude::*, rbac::guard};
+use uuid::Uuid;
 
-pub fn routes(cfg: &mut web::ServiceConfig) {
-    cfg.service(
-        web::scope("/invoices")
-            .route("", web::get().to(list).wrap(from_fn(guard::permission("invoices.view"))))
-            .route("/{id}", web::delete().to(delete)),
-    );
+pub fn routes() -> Router {
+    Router::new()
+        .route("/invoices", get(list.layer(guard::permission("invoices.view"))))
+        .route("/invoices/{id}", get(show).delete(delete))
 }
 
-async fn delete(actor: AuthUser, svc: web::Data<InvoiceService>, id: web::Path<Uuid>) -> AppResult<HttpResponse> {
+async fn delete(
+    Extension(svc): Extension<InvoiceService>,
+    actor: AuthUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
     // Aturan kepemilikan di service: pemilik ATAU actor.can("invoices.manage").
-    svc.delete(&actor, id.into_inner()).await?;
-    Ok(HttpResponse::NoContent().finish())
+    svc.delete(&actor, id).await?;
+    Ok(response::no_content())
 }
 ```
 
+- State: `Extension(ctx): Extension<Ctx>` untuk layanan framework (`ctx.pool`,
+  `ctx.auth`, `ctx.files`, ...) dan `Extension<T>` untuk state yang didaftarkan dengan
+  `.state(..)`. `T` di-clone per request: simpan handle murah (`PgPool`) atau `Arc`.
+- Extractor: pakai `Json`, `Path`, `Query` dari `rustrest::prelude` (bukan milik axum)
+  agar error parsing tetap berformat JSON seragam (400, atau 413 bila body > 64 KiB).
 - `AuthUser` (extractor): 401 bila token tidak valid. Berisi `id`, `roles`, `permissions`.
   `can(p)`/`can_any(ps)` meloloskan `super-admin`, sedangkan `has_role`/`has_permission_to` tidak.
 - Guard route: `guard::permission("a|b")`, `guard::role("admin")`, `guard::role_or_permission(..)`.
+  Per handler: `get(handler.layer(guard::permission(..)))` (butuh `axum::handler::Handler`);
+  untuk semua route dalam satu router: `.route_layer(guard::permission(..))`.
   Belum login → 401, tidak berhak → 403.
 - DTO: derive `validator::Validate`, implement `ValidatedRequest` (opsional `normalize`),
-  lalu `body.into_inner().into_valid()?` → 422 dengan pesan per field.
+  lalu `Json(body): Json<T>` + `body.into_valid()?` → 422 dengan pesan per field.
 - Respons: `response::ok`, `response::success(StatusCode::CREATED, ..)`,
-  `response::paginated("OK", data, page.meta(total))`.
-- Error: kembalikan `AppError::{NotFound, Forbidden, Conflict, ...}`. Detail internal hanya masuk log.
-- Paginasi: `web::Query<PageQuery>` + `rustrest::pagination::paginate(rows, total)`.
+  `response::paginated("OK", data, page.meta(total))`, `response::no_content()`.
+- Error: kembalikan `AppError::{NotFound, Forbidden, Conflict, ...}`. Detail internal hanya masuk log
+  (bersama `request_id`, yang juga dikirim ke klien lewat header `X-Request-Id`).
+- Paginasi: `Query(page): Query<PageQuery>` + `rustrest::pagination::paginate(rows, total)`.
+
+## Test
+
+`Server::router(ctx)` mengembalikan `axum::Router` lengkap (route bawaan, middleware,
+state), jadi test memanggilnya langsung tanpa membuka port. Rate limit butuh IP klien,
+pasang `MockConnectInfo`:
+
+```rust
+use axum::extract::connect_info::MockConnectInfo;
+use tower::ServiceExt; // oneshot
+
+let app = rustrest::Server::new()
+    .routes(posts::routes())
+    .router(ctx)
+    .layer(MockConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 4000))));
+let res = app.oneshot(request).await.unwrap();
+```
+
+Helper lengkap (request builder, multipart, database terisolasi per test) ada di
+`crates/rustrest/tests/common/mod.rs`.
 
 ## Sesi & token
 
@@ -176,12 +211,19 @@ Upload di route sendiri dengan aturan berbeda:
 ```rust
 use rustrest::storage::UploadPolicy;
 
-async fn avatar(ctx: web::Data<Ctx>, actor: AuthUser, payload: actix_multipart::Multipart) -> AppResult<HttpResponse> {
+async fn avatar(
+    Extension(ctx): Extension<Ctx>,
+    actor: AuthUser,
+    payload: axum::extract::Multipart,
+) -> AppResult<Response> {
     let policy = UploadPolicy::images().max_bytes(2 * 1024 * 1024).public();
     let file = ctx.files.store_multipart(payload, &policy, &actor).await?;
     Ok(response::ok("OK", ctx.files.to_response(file)))
 }
 ```
+
+Route upload sendiri juga butuh batas body yang lebih besar dari default 64 KiB:
+`post(avatar.layer(axum::extract::DefaultBodyLimit::max(3 * 1024 * 1024)))`.
 
 Jaminan yang selalu berlaku:
 
@@ -232,7 +274,8 @@ Jaminan yang selalu berlaku:
 | `JWT_TTL_MINUTES` | `60` | harus > 0 |
 | `AUTH_REGISTRATION` | `true` | `false` → `POST /auth/register` tidak dipasang (akun dibuat admin) |
 | `CORS_ALLOWED_ORIGINS` | kosong | daftar eksplisit, `*` ditolak |
-| `RATE_LIMIT_PER_SECOND` / `_BURST` | `10` / `30` | global per IP |
+| `HOST` / `PORT` | `127.0.0.1` / `8080` | alamat listen |
+| `RATE_LIMIT_PER_SECOND` / `_BURST` | `10` / `30` | global per IP; lewat batas → 429 JSON + `Retry-After` |
 | `AUTH_RATE_LIMIT_PER_MINUTE` / `_BURST` | `10` / `5` | register/login |
 | `UPLOAD_RATE_LIMIT_PER_MINUTE` / `_BURST` | `30` / `10` | `POST /files` |
 | `TRUSTED_PROXIES` | `127.0.0.1,::1` | IP yang boleh mengirim `X-Real-IP` |

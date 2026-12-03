@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rustrest</title>
-<meta name="description" content="Fondasi REST API Actix Web + PostgreSQL untuk proyek tim.">
+<meta name="description" content="Fondasi REST API Axum + PostgreSQL untuk proyek tim.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700;800&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/_rustrest/welcome.css">
@@ -15,7 +15,7 @@
   <div class="top">
     <div>
       <h1>rustrest</h1>
-      <p class="lede">Fondasi REST API untuk proyek tim: Actix Web, PostgreSQL, dan sqlx. Auth, RBAC, upload file, migration, dan keamanan sudah terpasang, jadi kamu cukup menulis domainnya.</p>
+      <p class="lede">Fondasi REST API untuk proyek tim: Axum, PostgreSQL, dan sqlx. Auth, RBAC, upload file, migration, dan keamanan sudah terpasang, jadi kamu cukup menulis domainnya.</p>
     </div>
     <div class="stats">
       <div><b>15</b><span>baris <code>main.rs</code> di aplikasi contoh</span></div>
@@ -40,17 +40,18 @@
 <pre><span class="c"># Cargo.toml</span>
 <span class="k">[dependencies]</span>
 rustrest = { git = <span class="s">"https://github.com/adhiwk/rustrest-framework.git"</span>, branch = <span class="s">"main"</span> }
-actix-web = <span class="s">"4"</span>
+axum = <span class="s">"0.8"</span>
+tokio = { version = <span class="s">"1"</span>, features = [<span class="s">"macros"</span>, <span class="s">"rt-multi-thread"</span>] }
 sqlx = { version = <span class="s">"0.9"</span>, default-features = false, features = [<span class="s">"runtime-tokio"</span>, <span class="s">"tls-rustls"</span>, <span class="s">"postgres"</span>, <span class="s">"uuid"</span>, <span class="s">"chrono"</span>, <span class="s">"migrate"</span>, <span class="s">"macros"</span>] }</pre>
 <pre><span class="c">// src/main.rs</span>
 <span class="k">static</span> MIGRATIONS: Migrator = sqlx::migrate!(<span class="s">"./migrations"</span>);
 
-<span class="k">#[actix_web::main]</span>
+<span class="k">#[tokio::main]</span>
 <span class="k">async fn</span> main() -> std::io::Result&lt;()&gt; {
     rustrest::Server::from_env()
         .migrations(&amp;MIGRATIONS)
         .state(|ctx| posts::PostService::new(ctx.pool.clone()))
-        .routes(posts::routes)            <span class="c">// dipasang di /api/v1</span>
+        .routes(posts::routes())          <span class="c">// dipasang di /api/v1</span>
         .run()                            <span class="c">// serve | migrate</span>
         .await
 }</pre>
@@ -78,20 +79,20 @@ sqlx = { version = <span class="s">"0.9"</span>, default-features = false, featu
   </div>
 <pre><span class="k">use</span> rustrest::{prelude::*, rbac::guard};
 
-<span class="k">pub fn</span> routes(cfg: &amp;<span class="k">mut</span> web::ServiceConfig) {
-    cfg.service(web::scope(<span class="s">"/invoices"</span>)
-        .route(<span class="s">""</span>, web::get().to(list)
-            .wrap(from_fn(guard::permission(<span class="s">"invoices.view"</span>))))
-        .route(<span class="s">"/{id}"</span>, web::delete().to(delete)));
+<span class="k">pub fn</span> routes() -> Router {
+    Router::new()
+        .route(<span class="s">"/invoices"</span>,
+            get(list.layer(guard::permission(<span class="s">"invoices.view"</span>))))
+        .route(<span class="s">"/invoices/{id}"</span>, delete(remove))
 }
 
-<span class="k">async fn</span> delete(
+<span class="k">async fn</span> remove(
+    Extension(svc): Extension&lt;InvoiceService&gt;,
     actor: AuthUser,
-    svc: web::Data&lt;InvoiceService&gt;,
-    id: web::Path&lt;Uuid&gt;,
-) -> AppResult&lt;HttpResponse&gt; {
-    svc.delete(&amp;actor, id.into_inner()).<span class="k">await</span>?;  <span class="c">// pemilik atau invoices.manage</span>
-    Ok(HttpResponse::NoContent().finish())
+    Path(id): Path&lt;Uuid&gt;,
+) -> AppResult&lt;Response&gt; {
+    svc.delete(&amp;actor, id).<span class="k">await</span>?;  <span class="c">// pemilik atau invoices.manage</span>
+    Ok(response::no_content())
 }</pre>
 </div></section>
 
