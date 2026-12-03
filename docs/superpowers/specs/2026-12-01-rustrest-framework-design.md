@@ -1,6 +1,10 @@
 # Desain: framework `rustrest` + modul upload file
 
-Tanggal: 2026-12-01 · Status: draf rev. 2, menunggu persetujuan
+Tanggal: 2026-12-01 · Status: diimplementasikan; rev. 3 (2026-12-03): lapisan HTTP
+pindah dari Actix Web ke Axum 0.8. Alasan: middleware standar tower/tower-http, runtime
+tokio biasa (state bersama, tanpa salinan per worker), test router tanpa membuka port,
+dan memori menganggur lebih kecil. Kontrak HTTP (path, format respons, kode status)
+tidak berubah.
 
 ## Tujuan dan alasan
 
@@ -26,7 +30,7 @@ sendiri. Semua hal di atas datang dari satu dependensi.
 ## Bukan sasaran (untuk versi ini)
 
 - Publikasi ke crates.io, stabilitas API semver yang ketat (masih 0.x).
-- Mengganti Actix, PostgreSQL, atau sqlx; mendukung database lain.
+- Mengganti PostgreSQL atau sqlx; mendukung database lain.
 - ORM. Tetap SQL eksplisit dengan makro compile-time sqlx.
 - Pengolahan gambar (resize/thumbnail), antivirus scan, upload resumable/chunked dari client.
 - Google Cloud Storage / Azure. `object_store` mendukungnya, tapi belum diaktifkan
@@ -43,7 +47,7 @@ sendiri. Semua hal di atas datang dari satu dependensi.
 
 ## Batasan
 
-- Rust edition 2024, Actix Web 4, sqlx 0.9 (makro compile-time + cache `.sqlx/`), PostgreSQL.
+- Rust edition 2024, Axum 0.8 (tokio, tower-http), sqlx 0.9 (makro compile-time + cache `.sqlx/`), PostgreSQL.
 - Deploy tetap systemd + reverse proxy TLS, alur `migrate` lalu `serve`.
 - Tidak ada Docker di mesin dev. S3 asli tim belum bisa diakses dari sini (lihat Risiko).
 
@@ -98,30 +102,34 @@ Penamaan `rustrest`: **keputusan saya** (mengikuti domain akun super-admin). Mud
 ## Desain inti framework
 
 **State.** Framework punya `rustrest::Ctx` (pool, `AuthService`, `RbacService`,
-`Storage`, config) yang didaftarkan sebagai `web::Data<Ctx>`. `AuthUser` dan guard RBAC
-membaca `Ctx`, bukan state aplikasi. Aplikasi mendaftarkan state-nya sendiri (mis.
-`PostService`) lewat `app_data` biasa. Ini memutus ketergantungan `AuthUser → AppState`
-yang ada sekarang.
+`Storage`, config; satu `Arc`, murah di-clone) yang dipasang router sebagai
+`Extension<Ctx>`. `AuthUser` dan guard RBAC membaca `Ctx` dari extensions request,
+bukan state aplikasi, sehingga keduanya bekerja di router mana pun. Aplikasi
+mendaftarkan state-nya sendiri (mis. `PostService`) lewat `Server::state`, yang
+tersedia di handler sebagai `Extension<T>`.
 
 **Server builder.** `main` aplikasi:
 
 ```rust
-#[actix_web::main]
+#[tokio::main]
 async fn main() -> std::io::Result<()> {
     rustrest::Server::from_env()          // config, tracing, subcommand serve|migrate
-        .migrations(sqlx::migrate!())     // migration aplikasi
+        .migrations(&MIGRATIONS)          // migration aplikasi
         .state(|ctx| PostService::new(ctx.pool.clone()))
-        .routes(posts::routes)            // fn(&mut ServiceConfig)
+        .routes(posts::routes())          // axum::Router, dipasang di /api/v1
         .run()
         .await
 }
 ```
 
-Builder yang memasang semua middleware dengan urutan yang benar (tracing → request-id →
-security headers → CORS → rate limit global), route bawaan (`/health`,
-`/api/v1/auth/*`, `/api/v1/users|roles|permissions`, `/api/v1/files`), default 404,
+Builder yang memasang semua middleware dengan urutan yang benar (request-id + span
+tracing → security headers → `Extension<Ctx>` → CORS → batas body 64 KiB → rate limit
+global), route bawaan (`/health`,
+`/api/v1/auth/*`, `/api/v1/users|roles|permissions`, `/api/v1/files`), 404/405 JSON,
 seeding super-admin, dan perintah `migrate`. Route bawaan bisa dimatikan per grup
 (`.without(Builtin::Files)`) agar aplikasi tidak terpaksa membuka endpoint yang tidak dipakai.
+`Server::router(ctx)` mengembalikan `axum::Router` lengkap yang sama, dipakai test tanpa
+membuka port. Server berhenti dengan rapi pada Ctrl+C/SIGTERM (tenggang 30 detik).
 
 **Migration dua lapis.** Migration framework (users, RBAC, files) dicatat di tabel
 `_rustrest_migrations` (`Migrator::dangerous_set_table_name`), migration aplikasi di
@@ -163,7 +171,7 @@ Config divalidasi saat start (bucket wajib bila `s3`, root dibuat bila belum ada
 let policy = UploadPolicy::images().max_bytes(2 * 1024 * 1024);
 let file: StoredFile = ctx.storage.store_multipart(payload, &policy, &actor).await?;
 let policy = policy.public();                  // default privat
-ctx.storage.download(&file, &actor).await?;   // → HttpResponse (stream lokal / redirect presigned)
+ctx.storage.download(&file, &actor).await?;   // → Response (stream lokal / redirect presigned)
 ctx.storage.public_url(&file);                // Some(url) hanya untuk file publik
 ctx.storage.delete(file.id, &actor).await?;
 ```

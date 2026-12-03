@@ -1,36 +1,27 @@
-//! Konfigurasi extractor JSON/path/query: batas ukuran + pesan error seragam.
+//! Extractor JSON/path/query dengan pesan error seragam (`AppError` → JSON).
+//!
+//! Pakai ini (atau `rustrest::prelude::*`) sebagai pengganti `axum::Json`,
+//! `axum::extract::Path`, dan `axum::extract::Query` di handler. Batas ukuran body
+//! JSON diatur global oleh router (lihat [`MAX_JSON_BYTES`]).
 
-use actix_web::{error, web};
+use axum::extract::{FromRequest, FromRequestParts};
 
 use crate::error::AppError;
 
-const MAX_JSON_BYTES: usize = 64 * 1024;
+/// Batas ukuran body request (selain upload file).
+pub const MAX_JSON_BYTES: usize = 64 * 1024;
 
-pub fn json_config() -> web::JsonConfig {
-    web::JsonConfig::default()
-        .limit(MAX_JSON_BYTES)
-        .error_handler(|err, _| {
-            let msg = match &err {
-                error::JsonPayloadError::ContentType => {
-                    "Content-Type harus application/json".to_string()
-                }
-                error::JsonPayloadError::Overflow { .. }
-                | error::JsonPayloadError::OverflowKnownLength { .. } => {
-                    "Payload terlalu besar".to_string()
-                }
-                error::JsonPayloadError::Deserialize(e) => format!("JSON tidak valid: {e}"),
-                _ => "Body request tidak valid".to_string(),
-            };
-            AppError::BadRequest(msg).into()
-        })
-}
+/// Body JSON. Wajib `Content-Type: application/json`.
+#[derive(Debug, FromRequest)]
+#[from_request(via(axum::Json), rejection(AppError))]
+pub struct Json<T>(pub T);
 
-pub fn path_config() -> web::PathConfig {
-    web::PathConfig::default()
-        .error_handler(|_, _| AppError::BadRequest("Parameter path tidak valid".into()).into())
-}
+/// Parameter path, mis. `/{id}`.
+#[derive(Debug, FromRequestParts)]
+#[from_request(via(axum::extract::Path), rejection(AppError))]
+pub struct Path<T>(pub T);
 
-pub fn query_config() -> web::QueryConfig {
-    web::QueryConfig::default()
-        .error_handler(|_, _| AppError::BadRequest("Query string tidak valid".into()).into())
-}
+/// Query string, mis. `?page=1&per_page=20`.
+#[derive(Debug, FromRequestParts)]
+#[from_request(via(axum::extract::Query), rejection(AppError))]
+pub struct Query<T>(pub T);

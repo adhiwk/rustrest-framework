@@ -1,29 +1,33 @@
 //! Middleware route RBAC, padanan middleware Spatie:
 //!
-//! | Spatie (Laravel)                         | Di sini                                              |
-//! |------------------------------------------|------------------------------------------------------|
-//! | `->middleware('role:admin|editor')`      | `.wrap(from_fn(rbac::role("admin|editor")))`         |
-//! | `->middleware('permission:a|b')`         | `.wrap(from_fn(rbac::permission("a|b")))`            |
-//! | `->middleware('role_or_permission:x|y')` | `.wrap(from_fn(rbac::role_or_permission("x|y")))`    |
+//! | Spatie (Laravel)                         | Di sini                                   |
+//! |------------------------------------------|-------------------------------------------|
+//! | `->middleware('role:admin|editor')`      | `guard::role("admin|editor")`             |
+//! | `->middleware('permission:a|b')`         | `guard::permission("a|b")`                |
+//! | `->middleware('role_or_permission:x|y')` | `guard::role_or_permission("x|y")`        |
+//!
+//! Hasilnya sebuah layer axum: pasang per handler dengan
+//! `get(handler.layer(guard::permission("posts.view")))` (perlu `axum::handler::Handler`),
+//! atau untuk semua route sebuah router dengan `.route_layer(guard::permission(..))`.
 //!
 //! `|` berarti OR. `role` memakai `has_any_role` (tanpa bypass); `permission`
 //! memakai `can_any` (super-admin lolos), sama seperti Spatie.
 //! Belum login → 401, login tapi tidak berhak → 403.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
-use actix_web::{
-    Error,
-    body::MessageBody,
-    dev::{ServiceRequest, ServiceResponse},
-    middleware::Next,
+use axum::{
+    extract::{FromRequestParts, Request, State},
+    middleware::{FromFnLayer, Next, from_fn_with_state},
+    response::{IntoResponse, Response},
 };
-use futures_util::future::LocalBoxFuture;
+use futures_util::future::BoxFuture;
 
 use crate::auth::AuthUser;
 use crate::error::AppError;
 
-enum Rule {
+/// Aturan akses yang dicek [`Guard`].
+pub enum Rule {
     Role(Vec<String>),
     Permission(Vec<String>),
     RoleOrPermission(Vec<String>),
@@ -39,43 +43,41 @@ impl Rule {
     }
 }
 
-type MwFuture<B> = LocalBoxFuture<'static, Result<ServiceResponse<B>, Error>>;
+type GuardFn = fn(State<Arc<Rule>>, Request, Next) -> BoxFuture<'static, Response>;
 
-pub fn role<B: MessageBody + 'static>(
-    spec: &str,
-) -> impl Fn(ServiceRequest, Next<B>) -> MwFuture<B> + 'static {
+/// Layer middleware RBAC (lihat dokumentasi modul).
+pub type Guard = FromFnLayer<GuardFn, Arc<Rule>, (State<Arc<Rule>>, Request)>;
+
+pub fn role(spec: &str) -> Guard {
     guard(Rule::Role(split(spec)))
 }
 
-pub fn permission<B: MessageBody + 'static>(
-    spec: &str,
-) -> impl Fn(ServiceRequest, Next<B>) -> MwFuture<B> + 'static {
+pub fn permission(spec: &str) -> Guard {
     guard(Rule::Permission(split(spec)))
 }
 
-pub fn role_or_permission<B: MessageBody + 'static>(
-    spec: &str,
-) -> impl Fn(ServiceRequest, Next<B>) -> MwFuture<B> + 'static {
+pub fn role_or_permission(spec: &str) -> Guard {
     guard(Rule::RoleOrPermission(split(spec)))
 }
 
-fn guard<B: MessageBody + 'static>(
-    rule: Rule,
-) -> impl Fn(ServiceRequest, Next<B>) -> MwFuture<B> + 'static {
-    let rule = Rc::new(rule);
-    move |mut req: ServiceRequest, next: Next<B>| {
-        let rule = rule.clone();
-        Box::pin(async move {
-            // AuthUser di-cache di extensions; handler berikutnya tidak query ulang.
-            let user = req.extract::<AuthUser>().await?;
-            if !rule.allows(&user) {
-                return Err(
-                    AppError::Forbidden("Anda tidak memiliki izin untuk aksi ini".into()).into(),
-                );
-            }
-            next.call(req).await
-        })
-    }
+fn guard(rule: Rule) -> Guard {
+    from_fn_with_state(Arc::new(rule), check as GuardFn)
+}
+
+fn check(State(rule): State<Arc<Rule>>, req: Request, next: Next) -> BoxFuture<'static, Response> {
+    Box::pin(async move {
+        let (mut parts, body) = req.into_parts();
+        // AuthUser di-cache di extensions; handler berikutnya tidak query ulang.
+        let user = match AuthUser::from_request_parts(&mut parts, &()).await {
+            Ok(user) => user,
+            Err(e) => return e.into_response(),
+        };
+        if !rule.allows(&user) {
+            return AppError::Forbidden("Anda tidak memiliki izin untuk aksi ini".into())
+                .into_response();
+        }
+        next.run(Request::from_parts(parts, body)).await
+    })
 }
 
 fn split(spec: &str) -> Vec<String> {

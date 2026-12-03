@@ -1,8 +1,15 @@
 //! Alur file: upload multipart → storage → baris DB; akses pemilik atau `files.manage`.
 
-use actix_multipart::Multipart;
-use actix_web::{HttpResponse, http::header};
-use futures_util::{StreamExt, TryStreamExt};
+use axum::{
+    body::Body,
+    extract::{
+        Multipart,
+        multipart::{Field, MultipartError},
+    },
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use futures_util::TryStreamExt;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -67,8 +74,7 @@ impl FileService {
         let mut record: Option<FileRecord> = None;
 
         let result: AppResult<()> = async {
-            while let Some(field) = payload.next().await {
-                let field = field.map_err(|e| bad(&format!("Multipart tidak valid: {e}")))?;
+            while let Some(field) = payload.next_field().await.map_err(multipart_error)? {
                 let name = field.name().unwrap_or_default().to_string();
                 if record.is_some() {
                     return Err(bad(
@@ -80,14 +86,9 @@ impl FileService {
                     on_text(&name, value)?;
                     continue;
                 }
-                let original_name = sanitize_name(
-                    field
-                        .content_disposition()
-                        .and_then(|cd| cd.get_filename())
-                        .unwrap_or_default(),
-                );
+                let original_name = sanitize_name(field.file_name().unwrap_or_default());
                 let policy = (policy_for.take().expect("sekali"))(actor)?;
-                let body = field.map_err(|e| bad(&format!("Upload terputus: {e}")));
+                let body = field.map_err(multipart_error);
                 let stored = self.storage.put_stream(Box::pin(body), &policy).await?;
                 let new = NewFile {
                     owner_id: actor.id,
@@ -159,27 +160,29 @@ impl FileService {
     }
 
     /// Local: stream sebagai attachment. S3: 302 ke presigned URL ber-TTL pendek.
-    pub async fn download(&self, id: Uuid, actor: &AuthUser) -> AppResult<HttpResponse> {
+    pub async fn download(&self, id: Uuid, actor: &AuthUser) -> AppResult<Response> {
         let file = self.get(id, actor).await?;
         if let Some(url) = self
             .storage
             .signed_get_url(&file.key, &file.original_name)
             .await?
         {
-            return Ok(HttpResponse::Found()
-                .insert_header((header::LOCATION, url))
-                .finish());
+            return Ok((StatusCode::FOUND, [(header::LOCATION, url)]).into_response());
         }
         let (body, size) = self.storage.open(&file.key).await?;
-        Ok(HttpResponse::Ok()
-            .insert_header((header::CONTENT_TYPE, file.mime.clone()))
-            .insert_header((
-                header::CONTENT_DISPOSITION,
-                content_disposition(false, &file.original_name),
-            ))
-            .insert_header((header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
-            .no_chunking(size)
-            .streaming(body))
+        Ok((
+            [
+                (header::CONTENT_TYPE, file.mime),
+                (header::CONTENT_LENGTH, size.to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    content_disposition(false, &file.original_name),
+                ),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+            ],
+            Body::from_stream(body),
+        )
+            .into_response())
     }
 
     pub async fn delete(&self, id: Uuid, actor: &AuthUser) -> AppResult<()> {
@@ -216,16 +219,23 @@ impl FileService {
 }
 
 /// Field teks multipart, maksimal 64 byte.
-async fn read_text(mut field: actix_multipart::Field) -> AppResult<String> {
+async fn read_text(mut field: Field<'_>) -> AppResult<String> {
     const MAX: usize = 64;
     let mut buf = Vec::new();
-    while let Some(chunk) = field.next().await {
-        let chunk =
-            chunk.map_err(|e| AppError::BadRequest(format!("Multipart tidak valid: {e}")))?;
+    while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
         if buf.len() + chunk.len() > MAX {
             return Err(AppError::BadRequest("Field teks terlalu panjang".into()));
         }
         buf.extend_from_slice(&chunk);
     }
     String::from_utf8(buf).map_err(|_| AppError::BadRequest("Field teks bukan UTF-8".into()))
+}
+
+/// Body melewati batas → 413; selain itu multipart rusak/terputus → 400.
+fn multipart_error(e: MultipartError) -> AppError {
+    if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        AppError::PayloadTooLarge("Ukuran upload melebihi batas".into())
+    } else {
+        AppError::BadRequest(format!("Multipart tidak valid: {}", e.body_text()))
+    }
 }

@@ -6,7 +6,23 @@
 
 **Architecture:** Cargo workspace. `crates/rustrest` memiliki semua yang umum (config, error, respons, validasi, paginasi, middleware HTTP, auth, RBAC, storage, migration framework, server builder) dan state `Ctx`. `apps/api` hanya berisi domain posts + `main` yang merakit `rustrest::Server`. Migration framework dicatat di `_rustrest_migrations`, migration aplikasi di `_sqlx_migrations`.
 
-**Tech Stack:** Rust 2024, actix-web 4, sqlx 0.9 (makro compile-time, cache `.sqlx/` di root workspace), PostgreSQL, object_store 0.14 (`aws` feature), actix-multipart 0.8, infer 0.22.
+**Tech Stack:** Rust 2024, axum 0.8 (semula actix-web 4, lihat catatan revisi), sqlx 0.9 (makro compile-time, cache `.sqlx/` di root workspace), PostgreSQL, object_store 0.14 (`aws` feature), infer 0.22.
+
+> **Catatan revisi (2026-12-03): lapisan HTTP pindah dari actix-web ke axum 0.8.**
+> Rencana ini sudah selesai dieksekusi dan dibiarkan sebagai catatan historis, jadi nama
+> tipe actix di bawah tidak diubah. Padanannya sekarang:
+>
+> | Di rencana (actix) | Sekarang (axum) |
+> |---|---|
+> | `web::Data<Ctx>` / `web::Data<T>` | `Extension<Ctx>` / `Extension<T>` (`Ctx` = `Arc` di dalam) |
+> | `routes(cfg: &mut web::ServiceConfig)` | `routes() -> axum::Router`; `Server::routes(Router)` |
+> | `.wrap(from_fn(guard::permission(..)))` | `handler.layer(guard::permission(..))` atau `.route_layer(..)` |
+> | `HttpResponse` | `axum::response::Response` |
+> | `actix-multipart` | `axum::extract::Multipart` (multer) |
+> | `actix-governor` | `governor` langsung (`http::rate_limit::Limiter`) |
+> | `tracing-actix-web` + `expose_request_id` | `http::request_id` (UUID v7, span + header `X-Request-Id`) |
+> | `Server::prepare(ctx)` + `Mounted::configure` | `Server::router(ctx) -> Router` |
+> | `actix_web::test` | `tower::ServiceExt::oneshot` + `MockConnectInfo` |
 
 **Spec:** `docs/superpowers/specs/2026-12-01-rustrest-framework-design.md`
 

@@ -5,34 +5,32 @@ pub mod extractor;
 pub mod handler;
 pub mod service;
 
-use actix_governor::Governor;
-use actix_web::web;
+use axum::{
+    Router,
+    handler::Handler,
+    middleware::from_fn_with_state,
+    routing::{get, post, put},
+};
 
 pub use extractor::AuthUser;
 pub use service::{AuthService, Claims};
 
-use crate::http::rate_limit::Limiter;
+use crate::http::rate_limit::{self, Limiter};
 
 /// `/auth/login`, `/auth/register` (bila `registration`), `/auth/password` (rate limit
 /// ketat: semuanya menebak password), `/auth/me`, `/auth/logout`.
-pub fn routes(cfg: &mut web::ServiceConfig, auth_limiter: &Limiter, registration: bool) {
+pub fn routes(auth_limiter: &Limiter, registration: bool) -> Router {
+    let limited = || from_fn_with_state(auth_limiter.clone(), rate_limit::enforce);
+    let mut router = Router::new()
+        .route("/auth/login", post(handler::login.layer(limited())))
+        .route(
+            "/auth/password",
+            put(handler::change_password.layer(limited())),
+        )
+        .route("/auth/me", get(handler::me))
+        .route("/auth/logout", post(handler::logout));
     if registration {
-        cfg.service(
-            web::resource("/auth/register")
-                .wrap(Governor::new(auth_limiter))
-                .route(web::post().to(handler::register)),
-        );
+        router = router.route("/auth/register", post(handler::register.layer(limited())));
     }
-    cfg.service(
-        web::resource("/auth/login")
-            .wrap(Governor::new(auth_limiter))
-            .route(web::post().to(handler::login)),
-    )
-    .service(
-        web::resource("/auth/password")
-            .wrap(Governor::new(auth_limiter))
-            .route(web::put().to(handler::change_password)),
-    )
-    .route("/auth/me", web::get().to(handler::me))
-    .route("/auth/logout", web::post().to(handler::logout));
+    router
 }

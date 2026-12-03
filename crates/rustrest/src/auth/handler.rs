@@ -1,19 +1,19 @@
-use actix_web::{HttpResponse, http::StatusCode, web};
+use axum::{Extension, http::StatusCode, response::Response};
 
 use super::{
     AuthUser,
     dto::{ChangePasswordRequest, LoginRequest, MeResponse, RegisterRequest},
 };
 use crate::{
-    ctx::Ctx, error::AppResult, response, users::UserResponse, validation::ValidatedRequest,
+    ctx::Ctx, error::AppResult, http::Json, response, users::UserResponse,
+    validation::ValidatedRequest,
 };
 
 pub async fn register(
-    state: web::Data<Ctx>,
-    body: web::Json<RegisterRequest>,
-) -> AppResult<HttpResponse> {
-    let req = body.into_inner().into_valid()?;
-    let user = state.auth.register(req).await?;
+    Extension(ctx): Extension<Ctx>,
+    Json(body): Json<RegisterRequest>,
+) -> AppResult<Response> {
+    let user = ctx.auth.register(body.into_valid()?).await?;
     Ok(response::success(
         StatusCode::CREATED,
         "Registrasi berhasil",
@@ -22,16 +22,15 @@ pub async fn register(
 }
 
 pub async fn login(
-    state: web::Data<Ctx>,
-    body: web::Json<LoginRequest>,
-) -> AppResult<HttpResponse> {
-    let req = body.into_inner().into_valid()?;
-    let token = state.auth.login(req).await?;
+    Extension(ctx): Extension<Ctx>,
+    Json(body): Json<LoginRequest>,
+) -> AppResult<Response> {
+    let token = ctx.auth.login(body.into_valid()?).await?;
     Ok(response::ok("Login berhasil", token))
 }
 
-pub async fn me(state: web::Data<Ctx>, actor: AuthUser) -> AppResult<HttpResponse> {
-    let user = state.auth.me(actor.id).await?;
+pub async fn me(Extension(ctx): Extension<Ctx>, actor: AuthUser) -> AppResult<Response> {
+    let user = ctx.auth.me(actor.id).await?;
     let mut permissions: Vec<String> = actor.permissions.into_iter().collect();
     permissions.sort();
     Ok(response::ok(
@@ -45,17 +44,19 @@ pub async fn me(state: web::Data<Ctx>, actor: AuthUser) -> AppResult<HttpRespons
 }
 
 pub async fn change_password(
-    state: web::Data<Ctx>,
+    Extension(ctx): Extension<Ctx>,
     actor: AuthUser,
-    body: web::Json<ChangePasswordRequest>,
-) -> AppResult<HttpResponse> {
-    let req = body.into_inner().into_valid()?;
-    let token = state.auth.change_password(actor.id, req).await?;
+    Json(body): Json<ChangePasswordRequest>,
+) -> AppResult<Response> {
+    let token = ctx
+        .auth
+        .change_password(actor.id, body.into_valid()?)
+        .await?;
     Ok(response::ok("Password diperbarui", token))
 }
 
 /// Mencabut semua token milik user (semua perangkat).
-pub async fn logout(state: web::Data<Ctx>, actor: AuthUser) -> AppResult<HttpResponse> {
-    state.auth.revoke_tokens(actor.id).await?;
+pub async fn logout(Extension(ctx): Extension<Ctx>, actor: AuthUser) -> AppResult<Response> {
+    ctx.auth.revoke_tokens(actor.id).await?;
     Ok(response::no_content())
 }

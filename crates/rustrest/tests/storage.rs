@@ -215,7 +215,7 @@ fn local_is_default_driver() {
 
 #[tokio::test]
 async fn short_stream_is_not_polled_after_completion() {
-    // Field multipart actix panik bila di-poll lagi setelah selesai; `fuse` di sini
+    // Sebagian stream (mis. field multipart) panik bila di-poll lagi setelah selesai; `fuse` di sini
     // tidak dipakai agar perilaku itu tetap terlihat.
     struct Once(Option<Bytes>, bool);
     impl futures_util::Stream for Once {

@@ -1,7 +1,12 @@
-use std::cell::Cell;
+use std::sync::Mutex;
 
-use actix_multipart::Multipart;
-use actix_web::{HttpResponse, http::StatusCode, web};
+use axum::{
+    Extension,
+    body::Body,
+    extract::{Multipart, multipart::MultipartRejection},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -10,6 +15,7 @@ use crate::{
     auth::AuthUser,
     ctx::Ctx,
     error::{AppError, AppResult},
+    http::{Path, Query},
     pagination::PageQuery,
     response,
     validation::ValidatedRequest,
@@ -20,11 +26,13 @@ pub const PUBLISH: &str = "files.publish";
 
 /// `POST /files` (multipart): field opsional `visibility` (`private`|`public`) lalu `file`.
 pub async fn upload(
-    ctx: web::Data<Ctx>,
+    Extension(ctx): Extension<Ctx>,
     actor: AuthUser,
-    payload: Multipart,
-) -> AppResult<HttpResponse> {
-    let visibility = Cell::new(Visibility::Private);
+    payload: Result<Multipart, MultipartRejection>,
+) -> AppResult<Response> {
+    let payload = payload.map_err(|e| AppError::BadRequest(e.body_text()))?;
+    // Ditulis callback field teks, dibaca saat policy dipilih (future harus `Send`).
+    let visibility = Mutex::new(Visibility::Private);
     let allowed = &ctx.config.upload_allowed;
     let record = ctx
         .files
@@ -46,13 +54,13 @@ pub async fn upload(
                         )));
                     }
                 };
-                visibility.set(v);
+                *visibility.lock().expect("mutex") = v;
                 Ok(())
             },
             |actor| {
                 // Route bawaan mengikuti UPLOAD_MAX_BYTES sepenuhnya (bukan default policy 10 MiB).
                 let policy = UploadPolicy::of(allowed).max_bytes(ctx.storage.max_bytes());
-                match visibility.get() {
+                match *visibility.lock().expect("mutex") {
                     Visibility::Private => Ok(policy),
                     Visibility::Public if actor.can(PUBLISH) => Ok(policy.public()),
                     Visibility::Public => Err(AppError::Forbidden(
@@ -76,12 +84,12 @@ pub struct FileFilter {
 
 /// `GET /files?page=&per_page=&owner_id=`: file sendiri; `files.manage` melihat semua.
 pub async fn list(
-    ctx: web::Data<Ctx>,
+    Extension(ctx): Extension<Ctx>,
     actor: AuthUser,
-    page: web::Query<PageQuery>,
-    filter: web::Query<FileFilter>,
-) -> AppResult<HttpResponse> {
-    let page = page.into_inner().into_valid()?;
+    Query(page): Query<PageQuery>,
+    Query(filter): Query<FileFilter>,
+) -> AppResult<Response> {
+    let page = page.into_valid()?;
     let (files, total) = ctx.files.list(&actor, filter.owner_id, &page).await?;
     let data: Vec<_> = files
         .into_iter()
@@ -91,38 +99,37 @@ pub async fn list(
 }
 
 pub async fn show(
-    ctx: web::Data<Ctx>,
+    Extension(ctx): Extension<Ctx>,
     actor: AuthUser,
-    id: web::Path<Uuid>,
-) -> AppResult<HttpResponse> {
-    let file = ctx.files.get(id.into_inner(), &actor).await?;
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
+    let file = ctx.files.get(id, &actor).await?;
     Ok(response::ok("OK", ctx.files.to_response(file)))
 }
 
 pub async fn download(
-    ctx: web::Data<Ctx>,
+    Extension(ctx): Extension<Ctx>,
     actor: AuthUser,
-    id: web::Path<Uuid>,
-) -> AppResult<HttpResponse> {
-    ctx.files.download(id.into_inner(), &actor).await
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
+    ctx.files.download(id, &actor).await
 }
 
 pub async fn delete(
-    ctx: web::Data<Ctx>,
+    Extension(ctx): Extension<Ctx>,
     actor: AuthUser,
-    id: web::Path<Uuid>,
-) -> AppResult<HttpResponse> {
-    ctx.files.delete(id.into_inner(), &actor).await?;
-    Ok(HttpResponse::NoContent().finish())
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
+    ctx.files.delete(id, &actor).await?;
+    Ok(response::no_content())
 }
 
 /// `GET /storage/public/{yyyy}/{mm}/{name}` (driver local): tanpa token, tanpa query DB.
 /// Path divalidasi ketat sehingga hanya key `public/` buatan server yang bisa dibaca.
 pub async fn serve_public(
-    ctx: web::Data<Ctx>,
-    path: web::Path<(String, String, String)>,
-) -> AppResult<HttpResponse> {
-    let (yyyy, mm, name) = path.into_inner();
+    Extension(ctx): Extension<Ctx>,
+    Path((yyyy, mm, name)): Path<(String, String, String)>,
+) -> AppResult<Response> {
     let not_found = || AppError::NotFound("File tidak ditemukan".into());
     let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
     if !digits(&yyyy, 4) || !digits(&mm, 2) {
@@ -138,12 +145,19 @@ pub async fn serve_public(
         .storage
         .open(&format!("public/{yyyy}/{mm}/{name}"))
         .await?;
-    Ok(HttpResponse::Ok()
-        .insert_header(("content-type", mime))
-        .insert_header(("x-content-type-options", "nosniff"))
-        .insert_header(("content-disposition", "inline"))
-        // Nama berbasis uuid tidak pernah berganti isi.
-        .insert_header(("cache-control", "public, max-age=31536000, immutable"))
-        .no_chunking(size)
-        .streaming(body))
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (header::CONTENT_LENGTH, size.to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+            (header::CONTENT_DISPOSITION, "inline".into()),
+            // Nama berbasis uuid tidak pernah berganti isi.
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=31536000, immutable".into(),
+            ),
+        ],
+        Body::from_stream(body),
+    )
+        .into_response())
 }

@@ -1,7 +1,8 @@
-//! State bersama framework, didaftarkan sebagai `web::Data<Ctx>`.
-//! Aplikasi mendaftarkan state miliknya sendiri secara terpisah.
+//! State bersama framework. Dipasang router sebagai `Extension<Ctx>`, jadi handler
+//! cukup menulis `Extension(ctx): Extension<Ctx>`. Murah di-clone (satu `Arc`).
+//! Aplikasi mendaftarkan state miliknya sendiri lewat [`crate::Server::state`].
 
-use std::sync::Arc;
+use std::{ops::Deref, sync::Arc};
 
 use sqlx::PgPool;
 
@@ -14,7 +15,9 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub struct Ctx {
+pub struct Ctx(Arc<CtxInner>);
+
+pub struct CtxInner {
     pub pool: PgPool,
     pub config: Arc<Config>,
     pub auth: AuthService,
@@ -24,10 +27,18 @@ pub struct Ctx {
     pub files: FileService,
 }
 
+impl Deref for Ctx {
+    type Target = CtxInner;
+
+    fn deref(&self) -> &CtxInner {
+        &self.0
+    }
+}
+
 impl Ctx {
     pub fn new(pool: PgPool, config: Arc<Config>, storage: Storage) -> Self {
         let user_repo = UserRepository::new(pool.clone());
-        Self {
+        Self(Arc::new(CtxInner {
             auth: AuthService::new(
                 user_repo.clone(),
                 &config.jwt_secret,
@@ -39,6 +50,6 @@ impl Ctx {
             storage,
             config,
             pool,
-        }
+        }))
     }
 }

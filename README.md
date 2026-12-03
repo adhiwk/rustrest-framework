@@ -1,6 +1,6 @@
 # rustrest
 
-Fondasi REST API untuk proyek tim: Actix Web 4, PostgreSQL, dan sqlx 0.9. Repo ini berisi
+Fondasi REST API untuk proyek tim: Axum 0.8 (tokio + tower), PostgreSQL, dan sqlx 0.9. Repo ini berisi
 framework `rustrest` dan `apps/api`, aplikasi contoh (domain posts) yang memakainya.
 
 Auth JWT, RBAC ala spatie/laravel-permission, upload file (local/S3), migration dua lapis,
@@ -18,7 +18,8 @@ crates/rustrest/         framework (lihat crates/rustrest/README.md untuk tim)
 ├── src/ctx.rs           state bersama (pool, auth, rbac, users, storage, files)
 ├── src/auth/ rbac/ users/ storage/   fitur bawaan (dto, repo, service, handler)
 ├── src/welcome/         halaman perkenalan di GET / (HTML/CSS/JS ter-embed)
-├── src/config.rs error.rs response.rs validation.rs pagination.rs db.rs http/
+├── src/http/            extractor Json/Path/Query, rate limit, request ID, security headers
+├── src/config.rs error.rs response.rs validation.rs pagination.rs db.rs
 └── tests/               test integrasi (DB terisolasi per test)
 apps/api/                aplikasi contoh: domain posts + main.rs 15 baris (binary backend-rust)
 ├── migrations/          posts (tabel _sqlx_migrations)
@@ -31,14 +32,15 @@ docs/superpowers/        desain & rencana implementasi
 ```
 
 Alur per fitur: `handler` → `dto::into_valid()` → `service` → `repo` → PostgreSQL.
+Setiap modul fitur punya `routes() -> axum::Router` yang dirakit `Server`.
 
 Merakit aplikasi (`apps/api/src/main.rs`):
 
 ```rust
 rustrest::Server::from_env()
     .migrations(&MIGRATIONS)                                  // migration aplikasi
-    .state(|ctx| posts::PostService::new(ctx.pool.clone()))  // web::Data<PostService>
-    .routes(posts::routes)                                   // dipasang di /api/v1
+    .state(|ctx| posts::PostService::new(ctx.pool.clone()))  // Extension<PostService>
+    .routes(posts::routes())                                 // dipasang di /api/v1
     .run()                                                   // serve | migrate
     .await
 ```
@@ -54,6 +56,8 @@ Grup route bawaan (`Auth`, `Users`, `Rbac`, `Files`, `Welcome`) bisa dimatikan d
 ```
 
 Setiap respons membawa header `X-Request-Id`, yang sama dengan `request_id` di log server.
+Error dari framework selalu berformat ini, termasuk 404 (endpoint tidak ada), 405 (method
+salah), 413 (body terlalu besar), dan 429 (rate limit, dengan header `Retry-After`).
 
 ## Endpoint
 
@@ -116,23 +120,27 @@ Seperti Spatie, `|` berarti OR. Contoh memproteksi route di fungsi `routes` modu
 (lihat `apps/api/src/posts/mod.rs`):
 
 ```rust
-.route("/reports", web::get().to(report::list)
-    .wrap(from_fn(guard::permission("reports.view|reports.manage"))))
+use axum::handler::Handler;
+
+.route("/reports", get(report::list.layer(guard::permission("reports.view|reports.manage"))))
 ```
+
+Untuk semua route dalam satu router sekaligus: `.route_layer(guard::permission("reports.manage"))`.
 
 Untuk aturan yang bergantung pada data, gunakan `actor.can("x")` di service. Contohnya update
 post: pemilik boleh mengubah post-nya sendiri, user lain butuh `posts.manage`.
 
 **Seed bawaan**:
 - Framework (`crates/rustrest/migrations/0002_create_rbac`): role `super-admin` (bypass semua
-  permission), `admin` (`users.view`, `roles.manage`, `files.upload`, `files.publish`,
-  `files.manage`), `user` (`files.upload`).
+  permission), `admin` (`users.view`, `users.manage`, `roles.manage`, `files.upload`,
+  `files.publish`, `files.manage`), `user` (`files.upload`).
 - Aplikasi (`apps/api/migrations/..._create_posts`): `posts.view`, `posts.create`,
   `posts.manage` untuk `admin`; `posts.view`, `posts.create` untuk `user`.
 
-**Tanpa cache, berlaku langsung:** JWT hanya berisi `sub`. Role dan permission dibaca dari DB
-sekali per request (satu query terindeks) lalu disimpan di extensions request. Akibatnya perubahan
-role atau permission langsung berlaku tanpa login ulang, dan tidak ada cache yang perlu di-reset.
+**Tanpa cache, berlaku langsung:** JWT hanya berisi `sub` dan `ver` (versi token). Role,
+permission, status akun, dan versi token dibaca dari DB sekali per request (satu query
+terindeks) lalu disimpan di extensions request. Akibatnya perubahan role atau permission
+langsung berlaku tanpa login ulang, dan tidak ada cache yang perlu di-reset.
 
 **Aturan anti eskalasi:**
 - Hanya super-admin yang boleh memberi atau mencabut role `super-admin`.
@@ -142,8 +150,9 @@ role atau permission langsung berlaku tanpa login ulang, dan tidak ada cache yan
   Perlakukan permission ini setara admin penuh.
 
 **Super-admin bawaan**: set `SUPERADMIN_EMAIL` + `SUPERADMIN_PASSWORD` (opsional
-`SUPERADMIN_NAME`). Saat start, akun dibuat bila email belum terdaftar lalu dipastikan
-memegang role `super-admin`. Idempoten dan password akun yang sudah ada tidak ditimpa.
+`SUPERADMIN_NAME`). Saat start, akun dibuat dengan role `super-admin` bila email belum
+terdaftar. Akun yang sudah ada tidak pernah diubah atau dipromosikan (mencegah siapa pun
+yang lebih dulu mendaftar dengan email itu menjadi super-admin). Idempoten.
 Di production, isi lewat env file service, ganti password setelah login pertama, lalu
 hapus variabelnya. Password berisi `#` harus diberi kutip di file `.env`.
 
@@ -155,9 +164,9 @@ cargo run -p backend-rust             # di development migration dijalankan otom
 cargo test --workspace                # test DB memakai schema acak di DATABASE_URL (.env.development)
 ```
 
-Setelah server jalan, buka `http://127.0.0.1:8080/` untuk halaman perkenalan, atau
-`http://127.0.0.1:8080/health` untuk cek database. Untuk menyimpan file, driver default
-`local` menulis ke `./storage` (diabaikan git).
+Log start menampilkan `server berjalan di http://127.0.0.1:8080` yang bisa langsung diklik:
+buka `/` untuk halaman perkenalan, atau `/health` untuk cek database. Untuk menyimpan
+file, driver default `local` menulis ke `./storage` (diabaikan git).
 
 Migration aplikasi: `sqlx migrate add -r <nama> --source apps/api/migrations` (sqlx-cli).
 `sqlx migrate revert --source apps/api/migrations` hanya menyentuh migration aplikasi;
@@ -210,7 +219,8 @@ gagal bila ada query yang belum masuk cache.
    - Aplikasi hanya bind ke `127.0.0.1`.
    - Proxy wajib menimpa `X-Real-IP`; header itu hanya dipercaya dari IP di `TRUSTED_PROXIES`.
 
-Perintah binary: `backend-rust` (atau `backend-rust serve`) menjalankan server, sedangkan
+Perintah binary: `backend-rust` (atau `backend-rust serve`) menjalankan server (SIGTERM dari
+systemd menghentikannya dengan rapi, menunggu request berjalan hingga 30 detik), sedangkan
 `backend-rust migrate` menerapkan migrasi lalu keluar. `migrate` memakai `MIGRATION_DATABASE_URL`,
 atau `DATABASE_URL` jika variabel itu kosong.
 

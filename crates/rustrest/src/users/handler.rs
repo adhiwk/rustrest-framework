@@ -1,4 +1,4 @@
-use actix_web::{HttpResponse, http::StatusCode, web};
+use axum::{Extension, http::StatusCode, response::Response};
 use uuid::Uuid;
 
 use super::{
@@ -9,15 +9,19 @@ use crate::{
     auth::{AuthUser, dto::RegisterRequest},
     ctx::Ctx,
     error::AppResult,
+    http::{Json, Path, Query},
     pagination::PageQuery,
     response,
     validation::ValidatedRequest,
 };
 
 /// Dilindungi middleware `permission:users.view`.
-pub async fn list(state: web::Data<Ctx>, query: web::Query<PageQuery>) -> AppResult<HttpResponse> {
-    let page = query.into_inner().into_valid()?;
-    let (users, total) = state.users.list(&page).await?;
+pub async fn list(
+    Extension(ctx): Extension<Ctx>,
+    Query(page): Query<PageQuery>,
+) -> AppResult<Response> {
+    let page = page.into_valid()?;
+    let (users, total) = ctx.users.list(&page).await?;
     let data: Vec<UserResponse> = users.into_iter().map(Into::into).collect();
     Ok(response::paginated("OK", data, page.meta(total)))
 }
@@ -25,11 +29,11 @@ pub async fn list(state: web::Data<Ctx>, query: web::Query<PageQuery>) -> AppRes
 /// `POST /users` (`users.manage`): akun baru mendapat role default; role lain
 /// diberikan lewat `PUT /users/{id}/roles` (`roles.manage`).
 pub async fn create(
-    state: web::Data<Ctx>,
-    body: web::Json<RegisterRequest>,
-) -> AppResult<HttpResponse> {
-    let req = body.into_inner().into_valid()?;
-    let user = state.auth.register(req).await?;
+    Extension(ctx): Extension<Ctx>,
+    Json(body): Json<RegisterRequest>,
+) -> AppResult<Response> {
+    let req = body.into_valid()?;
+    let user = ctx.auth.register(req).await?;
     Ok(response::success(
         StatusCode::CREATED,
         "User dibuat",
@@ -38,16 +42,13 @@ pub async fn create(
 }
 
 pub async fn reset_password(
-    state: web::Data<Ctx>,
+    Extension(ctx): Extension<Ctx>,
     actor: AuthUser,
-    id: web::Path<Uuid>,
-    body: web::Json<ResetPasswordRequest>,
-) -> AppResult<HttpResponse> {
-    let req = body.into_inner().into_valid()?;
-    let user = state
-        .auth
-        .reset_password(&actor, id.into_inner(), req.password)
-        .await?;
+    Path(id): Path<Uuid>,
+    Json(body): Json<ResetPasswordRequest>,
+) -> AppResult<Response> {
+    let req = body.into_valid()?;
+    let user = ctx.auth.reset_password(&actor, id, req.password).await?;
     Ok(response::ok(
         "Password user direset",
         UserResponse::from(user),
@@ -55,16 +56,13 @@ pub async fn reset_password(
 }
 
 pub async fn set_status(
-    state: web::Data<Ctx>,
+    Extension(ctx): Extension<Ctx>,
     actor: AuthUser,
-    id: web::Path<Uuid>,
-    body: web::Json<SetStatusRequest>,
-) -> AppResult<HttpResponse> {
-    let req = body.into_inner().into_valid()?;
-    let user = state
-        .users
-        .set_disabled(&actor, id.into_inner(), req.disabled)
-        .await?;
+    Path(id): Path<Uuid>,
+    Json(body): Json<SetStatusRequest>,
+) -> AppResult<Response> {
+    let req = body.into_valid()?;
+    let user = ctx.users.set_disabled(&actor, id, req.disabled).await?;
     Ok(response::ok(
         "Status user diperbarui",
         UserResponse::from(user),

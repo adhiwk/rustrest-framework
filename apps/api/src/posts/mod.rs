@@ -6,35 +6,25 @@ mod handler;
 mod repo;
 mod service;
 
-use actix_web::{middleware::from_fn, web};
+use axum::{Router, handler::Handler, routing::get};
 use rustrest::rbac::guard;
 
 pub use service::PostService;
 
-/// Scope `/posts` (dipasang di bawah `/api/v1`).
-pub fn routes(cfg: &mut web::ServiceConfig) {
-    cfg.service(
-        web::scope("/posts")
-            .route(
-                "",
-                web::get()
-                    .to(handler::list)
-                    .wrap(from_fn(guard::permission("posts.view"))),
-            )
-            .route(
-                "",
-                web::post()
-                    .to(handler::create)
-                    .wrap(from_fn(guard::permission("posts.create"))),
-            )
-            .route(
-                "/{id}",
-                web::get()
-                    .to(handler::get)
-                    .wrap(from_fn(guard::permission("posts.view"))),
-            )
-            // Update/delete: pemilik ATAU `posts.manage` (dicek di service).
-            .route("/{id}", web::put().to(handler::update))
-            .route("/{id}", web::delete().to(handler::delete)),
-    );
+/// Route `/posts` (dipasang di bawah `/api/v1`).
+pub fn routes() -> Router {
+    let view = || guard::permission("posts.view");
+    Router::new()
+        .route(
+            "/posts",
+            get(handler::list.layer(view()))
+                .post(handler::create.layer(guard::permission("posts.create"))),
+        )
+        .route(
+            "/posts/{id}",
+            get(handler::get.layer(view()))
+                // Update/delete: pemilik ATAU `posts.manage` (dicek di service).
+                .put(handler::update)
+                .delete(handler::delete),
+        )
 }

@@ -1,26 +1,31 @@
-//! Menyalin request ID (dibuat oleh `TracingLogger`) ke header respons
-//! `X-Request-Id`, sehingga klien bisa melaporkannya dan kita bisa mencari di log.
+//! Request ID: dibuat server untuk setiap request (UUID v7, urut waktu), dipasang
+//! sebagai span tracing (sehingga ikut di setiap log, termasuk error internal) dan
+//! dikirim ke klien lewat header `X-Request-Id` untuk pelaporan error.
+//!
+//! Header `X-Request-Id` dari klien sengaja diabaikan agar log tidak bisa dipalsukan.
 
-use actix_web::{
-    Error, HttpMessage,
-    body::MessageBody,
-    dev::{ServiceRequest, ServiceResponse},
-    http::header::{HeaderName, HeaderValue},
+use axum::{
+    extract::Request,
+    http::{HeaderName, HeaderValue},
     middleware::Next,
+    response::Response,
 };
-use tracing_actix_web::RequestId;
+use tracing::Instrument;
+use uuid::Uuid;
 
-pub async fn expose_request_id(
-    req: ServiceRequest,
-    next: Next<impl MessageBody>,
-) -> Result<ServiceResponse<impl MessageBody>, Error> {
-    let request_id = req.extensions().get::<RequestId>().copied();
-    let mut res = next.call(req).await?;
-    if let Some(id) = request_id
-        && let Ok(value) = HeaderValue::from_str(&id.to_string())
-    {
-        res.headers_mut()
-            .insert(HeaderName::from_static("x-request-id"), value);
+pub const HEADER: HeaderName = HeaderName::from_static("x-request-id");
+
+pub async fn request_id(req: Request, next: Next) -> Response {
+    let id = Uuid::now_v7().to_string();
+    let span = tracing::info_span!(
+        "request",
+        method = %req.method(),
+        path = %req.uri().path(),
+        request_id = %id,
+    );
+    let mut res = next.run(req).instrument(span).await;
+    if let Ok(value) = HeaderValue::from_str(&id) {
+        res.headers_mut().insert(HEADER, value);
     }
-    Ok(res)
+    res
 }

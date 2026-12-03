@@ -4,20 +4,16 @@ mod common;
 
 use std::path::PathBuf;
 
-use actix_multipart::test::{TestFormField, create_form_data_payload_and_headers_from_fields};
-use actix_web::{
-    App,
-    dev::{Service, ServiceResponse},
+use axum::{
+    Router,
     http::{StatusCode, header},
-    test, web,
 };
-use bytes::Bytes;
+use common::{Part, Req, send};
 use rustrest::{
     Ctx, Server,
     auth::dto::LoginRequest,
     storage::{Storage, StorageConfig, StorageDriver},
 };
-use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -32,68 +28,20 @@ fn png(len: usize) -> Vec<u8> {
     v
 }
 
-struct Resp {
-    status: StatusCode,
-    headers: header::HeaderMap,
-    body: Bytes,
+fn upload(token: &str, parts: Vec<Part>) -> axum::http::Request<axum::body::Body> {
+    let (body, content_type) = common::multipart(parts);
+    Req::post("/api/v1/files")
+        .bearer(token)
+        .header("content-type", content_type)
+        .body(body)
 }
 
-impl Resp {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
-    }
+fn file_field(data: Vec<u8>) -> Part {
+    Part::File("file", "foto saya.png", data)
 }
 
-async fn send<S, B>(app: &S, req: test::TestRequest) -> Resp
-where
-    S: Service<actix_http::Request, Response = ServiceResponse<B>, Error = actix_web::Error>,
-    B: actix_web::body::MessageBody,
-{
-    let req = req
-        .peer_addr("203.0.113.9:5000".parse().unwrap())
-        .to_request();
-    match test::try_call_service(app, req).await {
-        Ok(res) => {
-            let status = res.status();
-            let headers = res.headers().clone();
-            let body = test::read_body(res).await;
-            Resp {
-                status,
-                headers,
-                body,
-            }
-        }
-        Err(e) => {
-            let res = e.error_response();
-            Resp {
-                status: res.status(),
-                headers: res.headers().clone(),
-                body: Bytes::new(),
-            }
-        }
-    }
-}
-
-fn upload(token: &str, fields: Vec<TestFormField<'static>>) -> test::TestRequest {
-    let (body, headers) = create_form_data_payload_and_headers_from_fields(fields);
-    let mut req = test::TestRequest::post()
-        .uri("/api/v1/files")
-        .insert_header((header::AUTHORIZATION, format!("Bearer {token}")))
-        .set_payload(body);
-    for (k, v) in headers.iter() {
-        req = req.insert_header((k.clone(), v.clone()));
-    }
-    req
-}
-
-fn file_field(data: Vec<u8>) -> TestFormField<'static> {
-    TestFormField::new("file", data).filename("foto saya.png")
-}
-
-fn get(token: &str, uri: &str) -> test::TestRequest {
-    test::TestRequest::get()
-        .uri(uri)
-        .insert_header((header::AUTHORIZATION, format!("Bearer {token}")))
+fn get(token: &str, uri: &str) -> Req {
+    Req::get(uri).bearer(token)
 }
 
 async fn user(ctx: &Ctx, pool: &PgPool, email: &str, perms: &[&str]) -> (Uuid, String) {
@@ -146,9 +94,8 @@ macro_rules! setup {
         rustrest::db::migrate(&$db.pool, &sqlx::migrate::Migrator::DEFAULT)
             .await
             .unwrap();
-        let $ctx = web::Data::new(Ctx::new($db.pool.clone(), common::config(), $storage));
-        let mounted = Server::new().prepare($ctx.clone());
-        let $app = test::init_service(App::new().configure(|c| mounted.configure(c))).await;
+        let $ctx = Ctx::new($db.pool.clone(), common::config(), $storage);
+        let $app: Router = common::app(Server::new(), $ctx.clone());
     };
 }
 
@@ -156,7 +103,7 @@ fn mem() -> Storage {
     Storage::in_memory("https://cdn.example.com", 64 * 1024)
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn upload_png_returns_201_with_metadata() {
     setup!(db, ctx, app, mem());
     let (uid, t) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;
@@ -176,7 +123,7 @@ async fn upload_png_returns_201_with_metadata() {
     db.drop().await;
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn upload_requires_files_upload_permission() {
     setup!(db, ctx, app, mem());
     let (uid, t) = user(&ctx, &db.pool, "a@example.com", &[]).await;
@@ -191,16 +138,11 @@ async fn upload_requires_files_upload_permission() {
     db.drop().await;
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn upload_public_requires_files_publish() {
     setup!(db, ctx, app, mem());
     let (_, t) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;
-    let fields = || {
-        vec![
-            TestFormField::new("visibility", "public"),
-            file_field(png(100)),
-        ]
-    };
+    let fields = || vec![Part::Text("visibility", "public"), file_field(png(100))];
     let r = send(&app, upload(&t, fields())).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert!(object_keys(&ctx).await.is_empty());
@@ -223,23 +165,17 @@ async fn upload_public_requires_files_publish() {
     db.drop().await;
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn malformed_multipart_is_400_and_leaves_nothing() {
     setup!(db, ctx, app, mem());
     let (_, t) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;
 
     let cases = vec![
-        vec![TestFormField::new("other", "x")],
+        vec![Part::Text("other", "x")],
         vec![file_field(png(100)), file_field(png(100))],
         vec![file_field(vec![])],
-        vec![
-            file_field(png(100)),
-            TestFormField::new("visibility", "public"),
-        ],
-        vec![
-            TestFormField::new("visibility", "rahasia"),
-            file_field(png(100)),
-        ],
+        vec![file_field(png(100)), Part::Text("visibility", "public")],
+        vec![Part::Text("visibility", "rahasia"), file_field(png(100))],
     ];
     for fields in cases {
         let r = send(&app, upload(&t, fields)).await;
@@ -247,11 +183,10 @@ async fn malformed_multipart_is_400_and_leaves_nothing() {
     }
     let r = send(
         &app,
-        test::TestRequest::post()
-            .uri("/api/v1/files")
-            .insert_header((header::AUTHORIZATION, format!("Bearer {t}")))
-            .insert_header((header::CONTENT_TYPE, "application/json"))
-            .set_payload("{}"),
+        Req::post("/api/v1/files")
+            .bearer(&t)
+            .header("content-type", "application/json")
+            .body("{}"),
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
@@ -261,7 +196,7 @@ async fn malformed_multipart_is_400_and_leaves_nothing() {
     db.drop().await;
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn fake_png_415_and_too_large_413() {
     setup!(db, ctx, app, mem());
     let (_, t) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;
@@ -280,7 +215,7 @@ async fn fake_png_415_and_too_large_413() {
     db.drop().await;
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn access_rules_owner_other_manage() {
     setup!(db, ctx, app, mem());
     let (_, owner) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;
@@ -305,9 +240,7 @@ async fn access_rules_owner_other_manage() {
         send(&app, get(&other, &dl)).await.status,
         StatusCode::FORBIDDEN
     );
-    let del = test::TestRequest::delete()
-        .uri(&meta)
-        .insert_header((header::AUTHORIZATION, format!("Bearer {other}")));
+    let del = Req::delete(&meta).bearer(&other);
     assert_eq!(send(&app, del).await.status, StatusCode::FORBIDDEN);
     assert_eq!(
         send(&app, get(&manager, &meta)).await.status,
@@ -340,7 +273,7 @@ async fn access_rules_owner_other_manage() {
     db.drop().await;
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn owner_deleted_only_manage_can_access() {
     setup!(db, ctx, app, mem());
     let (owner_id, owner) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;
@@ -370,7 +303,7 @@ async fn owner_deleted_only_manage_can_access() {
     db.drop().await;
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn delete_removes_row_and_object() {
     setup!(db, ctx, app, mem());
     let (_, t) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;
@@ -381,9 +314,7 @@ async fn delete_removes_row_and_object() {
         .unwrap()
         .to_string();
     let meta = format!("/api/v1/files/{id}");
-    let del = test::TestRequest::delete()
-        .uri(&meta)
-        .insert_header((header::AUTHORIZATION, format!("Bearer {t}")));
+    let del = Req::delete(&meta).bearer(&t);
     assert_eq!(send(&app, del).await.status, StatusCode::NO_CONTENT);
     assert_eq!(
         send(&app, get(&t, &meta)).await.status,
@@ -407,7 +338,7 @@ fn local_storage() -> (Storage, PathBuf) {
     (Storage::from_config(&cfg).unwrap(), root)
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn public_route_serves_public_file_without_token() {
     let (storage, root) = local_storage();
     setup!(db, ctx, app, storage);
@@ -418,17 +349,14 @@ async fn public_route_serves_public_file_without_token() {
         &["files.upload", "files.publish"],
     )
     .await;
-    let fields = vec![
-        TestFormField::new("visibility", "public"),
-        file_field(png(800)),
-    ];
+    let fields = vec![Part::Text("visibility", "public"), file_field(png(800))];
     let url = send(&app, upload(&t, fields)).await.json()["data"]["url"]
         .as_str()
         .unwrap()
         .to_string();
     assert!(url.starts_with("/storage/public/"), "{url}");
 
-    let r = send(&app, test::TestRequest::get().uri(&url)).await;
+    let r = send(&app, Req::get(&url)).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body.len(), 800);
     assert_eq!(r.headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
@@ -445,7 +373,7 @@ async fn public_route_serves_public_file_without_token() {
     std::fs::remove_dir_all(root).ok();
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn public_route_rejects_traversal_private_and_bad_ext() {
     let (storage, root) = local_storage();
     setup!(db, ctx, app, storage);
@@ -468,7 +396,7 @@ async fn public_route_rejects_traversal_private_and_bad_ext() {
             id.to_string().to_uppercase()
         ),
     ] {
-        let r = send(&app, test::TestRequest::get().uri(&uri)).await;
+        let r = send(&app, Req::get(&uri)).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{uri}");
     }
 
@@ -476,7 +404,7 @@ async fn public_route_rejects_traversal_private_and_bad_ext() {
     std::fs::remove_dir_all(root).ok();
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn builtin_route_limit_follows_global_upload_max_above_10mib() {
     // UPLOAD_MAX_BYTES 12 MiB: file 11 MiB harus diterima route bawaan.
     setup!(
@@ -491,7 +419,7 @@ async fn builtin_route_limit_follows_global_upload_max_above_10mib() {
     db.drop().await;
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn public_files_are_not_throttled_by_global_limiter() {
     // Halaman dengan banyak <img> tidak boleh kena 429; route API tetap dibatasi.
     let (storage, root) = local_storage();
@@ -503,10 +431,7 @@ async fn public_files_are_not_throttled_by_global_limiter() {
         &["files.upload", "files.publish"],
     )
     .await;
-    let fields = vec![
-        TestFormField::new("visibility", "public"),
-        file_field(png(100)),
-    ];
+    let fields = vec![Part::Text("visibility", "public"), file_field(png(100))];
     let url = send(&app, upload(&t, fields)).await.json()["data"]["url"]
         .as_str()
         .unwrap()
@@ -514,23 +439,25 @@ async fn public_files_are_not_throttled_by_global_limiter() {
 
     let n = ctx.config.rate_limit_burst as usize + 10;
     for _ in 0..n {
-        let r = send(&app, test::TestRequest::get().uri(&url)).await;
+        let r = send(&app, Req::get(&url)).await;
         assert_eq!(r.status, StatusCode::OK);
     }
-    let mut throttled = false;
+    let mut throttled = None;
     for _ in 0..n {
-        throttled |= send(&app, test::TestRequest::get().uri("/health"))
-            .await
-            .status
-            == StatusCode::TOO_MANY_REQUESTS;
+        let r = send(&app, Req::get("/health")).await;
+        if r.status == StatusCode::TOO_MANY_REQUESTS {
+            throttled = Some(r);
+        }
     }
-    assert!(throttled, "route API harus tetap kena rate limit global");
+    let r = throttled.expect("route API harus tetap kena rate limit global");
+    assert_eq!(r.json()["status"], "error");
+    assert!(r.header(header::RETRY_AFTER).parse::<u64>().unwrap() >= 1);
 
     db.drop().await;
     std::fs::remove_dir_all(root).ok();
 }
 
-#[actix_web::test]
+#[tokio::test]
 async fn list_shows_own_files_and_manage_sees_all() {
     setup!(db, ctx, app, mem());
     let (a_id, a) = user(&ctx, &db.pool, "a@example.com", &["files.upload"]).await;

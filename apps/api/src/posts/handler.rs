@@ -1,4 +1,4 @@
-use actix_web::{HttpResponse, http::StatusCode, web};
+use axum::{Extension, http::StatusCode, response::Response};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -15,33 +15,30 @@ pub struct PostFilter {
 }
 
 pub async fn list(
-    posts: web::Data<PostService>,
-    _user: AuthUser,
-    page: web::Query<PageQuery>,
-    filter: web::Query<PostFilter>,
-) -> AppResult<HttpResponse> {
-    let page = page.into_inner().into_valid()?;
+    Extension(posts): Extension<PostService>,
+    Query(page): Query<PageQuery>,
+    Query(filter): Query<PostFilter>,
+) -> AppResult<Response> {
+    let page = page.into_valid()?;
     let (posts, total) = posts.list(filter.author_id, &page).await?;
     let data: Vec<PostResponse> = posts.into_iter().map(Into::into).collect();
     Ok(response::paginated("OK", data, page.meta(total)))
 }
 
 pub async fn get(
-    posts: web::Data<PostService>,
-    _user: AuthUser,
-    id: web::Path<Uuid>,
-) -> AppResult<HttpResponse> {
-    let post = posts.get(id.into_inner()).await?;
+    Extension(posts): Extension<PostService>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
+    let post = posts.get(id).await?;
     Ok(response::ok("OK", PostResponse::from(post)))
 }
 
 pub async fn create(
-    posts: web::Data<PostService>,
+    Extension(posts): Extension<PostService>,
     user: AuthUser,
-    body: web::Json<PostRequest>,
-) -> AppResult<HttpResponse> {
-    let req = body.into_inner().into_valid()?;
-    let post = posts.create(&user, req).await?;
+    Json(body): Json<PostRequest>,
+) -> AppResult<Response> {
+    let post = posts.create(&user, body.into_valid()?).await?;
     Ok(response::success(
         StatusCode::CREATED,
         "Post dibuat",
@@ -50,21 +47,20 @@ pub async fn create(
 }
 
 pub async fn update(
-    posts: web::Data<PostService>,
+    Extension(posts): Extension<PostService>,
     user: AuthUser,
-    id: web::Path<Uuid>,
-    body: web::Json<PostRequest>,
-) -> AppResult<HttpResponse> {
-    let req = body.into_inner().into_valid()?;
-    let post = posts.update(&user, id.into_inner(), req).await?;
+    Path(id): Path<Uuid>,
+    Json(body): Json<PostRequest>,
+) -> AppResult<Response> {
+    let post = posts.update(&user, id, body.into_valid()?).await?;
     Ok(response::ok("Post diperbarui", PostResponse::from(post)))
 }
 
 pub async fn delete(
-    posts: web::Data<PostService>,
+    Extension(posts): Extension<PostService>,
     user: AuthUser,
-    id: web::Path<Uuid>,
-) -> AppResult<HttpResponse> {
-    posts.delete(&user, id.into_inner()).await?;
+    Path(id): Path<Uuid>,
+) -> AppResult<Response> {
+    posts.delete(&user, id).await?;
     Ok(response::no_content())
 }
