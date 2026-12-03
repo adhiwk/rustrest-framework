@@ -196,9 +196,9 @@ impl Server {
 
         let mounted = self.prepare(ctx);
         let bind = (config.host.clone(), config.port);
-        tracing::info!(env = ?config.app_env, host = %bind.0, port = bind.1, "server mulai");
+        let app_env = config.app_env;
 
-        HttpServer::new(move || {
+        let server = HttpServer::new(move || {
             // Urutan wrap: yang terakhir dipasang = paling luar.
             App::new()
                 .configure(|c| mounted.configure(c))
@@ -208,10 +208,24 @@ impl Server {
                 .wrap(TracingLogger::default())
         })
         .bind(bind)?
-        .shutdown_timeout(30)
-        .run()
-        .await
+        .shutdown_timeout(30);
+        for addr in server.addrs() {
+            tracing::info!(env = ?app_env, "server berjalan di {}", browsable_url(addr));
+        }
+        server.run().await
     }
+}
+
+/// URL yang bisa langsung diklik untuk alamat yang di-bind. Alamat wildcard
+/// (`0.0.0.0` / `::`) tidak bisa dibuka di browser, jadi diganti loopback.
+fn browsable_url(mut addr: std::net::SocketAddr) -> String {
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr {
+            std::net::SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+            std::net::SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    format!("http://{addr}")
 }
 
 /// Hasil [`Server::prepare`]: murah di-clone, dipasang per worker.
