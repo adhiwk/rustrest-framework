@@ -289,6 +289,23 @@ Jaminan yang selalu berlaku:
 | `DOWNLOAD_URL_TTL_SECS` | `300` | presigned URL S3 |
 | `UPLOAD_IDLE_TIMEOUT_SECS` | `30` | upload dibatalkan bila client diam selama ini |
 
+## Memakai dengan AI agent
+
+Repo framework menyertakan aturan dan skill agar AI agent menulis kode sesuai pola rustrest:
+
+| File | Untuk |
+|---|---|
+| `AGENTS.md` | aturan proyek, dibaca Codex, Cursor, Copilot, dan agent lain |
+| `CLAUDE.md` | Claude Code; memuat `AGENTS.md` (`@AGENTS.md`) |
+| `.claude/skills/rustrest-feature` | `/rustrest-feature`: modul CRUD baru end-to-end |
+| `.claude/skills/rustrest-migration` | `/rustrest-migration`: migration, seed permission, cache `.sqlx/` |
+| `.claude/skills/rustrest-endpoint` | `/rustrest-endpoint`: endpoint, guard, filter, upload |
+| `.claude/agents/rustrest-reviewer.md` | subagent review diff terhadap aturan keamanan & kontrak |
+| `.claude/settings.json` | izin `cargo`/`scripts` tanpa prompt, blokir baca `.env` production |
+
+Di proyek aplikasi sendiri: salin `AGENTS.md`, `CLAUDE.md`, dan `.claude/` ke root repo,
+lalu sesuaikan path `apps/api/...` dan nama binary `backend-rust` dengan struktur proyek Anda.
+
 ## Versi
 
 Masih 0.x: API bisa berubah. Tandai rilis dengan tag `vX.Y.Z` dan catat perubahan
