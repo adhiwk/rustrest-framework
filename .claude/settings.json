@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(cargo check:*)",
+      "Bash(cargo build:*)",
+      "Bash(cargo test:*)",
+      "Bash(cargo fmt:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(SQLX_OFFLINE=true cargo check:*)",
+      "Bash(SQLX_OFFLINE=true cargo build:*)",
+      "Bash(./scripts/check-features.sh)",
+      "Bash(./scripts/sqlx-prepare.sh)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.staging)",
+      "Read(./.env.production)"
+    ]
+  }
+}

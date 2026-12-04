@@ -29,6 +29,11 @@ scripts/sqlx-prepare.sh  perbarui cache .sqlx/
 scripts/check-features.sh  cek setiap kombinasi Cargo feature (lihat crates/rustrest/README.md)
 deploy/                  systemd unit, Caddyfile, nginx.conf, contoh bucket policy S3
 docs/superpowers/        desain & rencana implementasi
+AGENTS.md                aturan untuk AI agent (Claude Code, Codex, Cursor, ...)
+CLAUDE.md                memuat AGENTS.md + daftar skill Claude Code
+.claude/skills/          skill: rustrest-feature, rustrest-migration, rustrest-endpoint
+.claude/agents/          subagent rustrest-reviewer (review diff sebelum commit)
+.claude/settings.json    izin perintah cargo/scripts, blokir baca .env production
 ```
 
 Alur per fitur: `handler` → `dto::into_valid()` → `service` → `repo` → PostgreSQL.
